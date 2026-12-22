@@ -1,0 +1,20 @@
+{
+  "name": "Atelier d'Oreille Musicale",
+  "short_name": "Oreille Musicale",
+  "description": "7 ateliers d'entraînement de l'oreille musicale au piano et à la voix avec partitions gravées et programmes personnalisés.",
+  "lang": "fr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f1e7",
+  "theme_color": "#b45309",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

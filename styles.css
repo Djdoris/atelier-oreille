@@ -1,0 +1,214 @@
+/* =========================================================================
+   ATELIER D'OREILLE MUSICALE — FEUILLE DE STYLES COMPLÈTE
+   Police musicale Bravura (SMuFL), 4 thèmes, 4 accents & mode Exercice
+   ========================================================================= */
+
+@font-face {
+  font-family: "Bravura";
+  src:
+    url("fonts/Bravura.woff2") format("woff2"),
+    url("https://cdn.jsdelivr.net/gh/steinbergmedia/bravura@master/redist/woff/Bravura.woff2") format("woff2"),
+    url("https://cdn.jsdelivr.net/gh/steinbergmedia/bravura@master/redist/woff/Bravura.woff") format("woff");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --accent-text: #ffffff;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* 4 Thèmes : Clair papier, Ivoire conservatoire, Ardoise sombre, Nuit profonde */
+[data-theme="paper"] {
+  --bg-page: #f8fafc;
+  --bg-card: #ffffff;
+  --bg-card-alt: #f1f5f9;
+  --bg-nav: rgba(255, 255, 255, 0.95);
+  --border-color: #e2e8f0;
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --staff-bg: #ffffff;
+  --staff-border: #cbd5e1;
+  --shadow-soft: 0 8px 26px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="ivory"] {
+  --bg-page: #f6f1e7;
+  --bg-card: #fffdf9;
+  --bg-card-alt: #efe8da;
+  --bg-nav: rgba(255, 253, 249, 0.94);
+  --border-color: #dfd4c0;
+  --text-main: #231c15;
+  --text-muted: #665a4c;
+  --staff-bg: #fffdf8;
+  --staff-border: #d5c7af;
+  --shadow-soft: 0 8px 28px rgba(35, 28, 21, 0.07);
+}
+
+[data-theme="slate"] {
+  --bg-page: #111827;
+  --bg-card: #1e293b;
+  --bg-card-alt: #273449;
+  --bg-nav: rgba(30, 41, 59, 0.94);
+  --border-color: #334155;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --staff-bg: #f8f5ec;
+  --staff-border: #475569;
+  --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme="night"] {
+  --bg-page: #070b14;
+  --bg-card: #0f172a;
+  --bg-card-alt: #16223a;
+  --bg-nav: rgba(15, 23, 42, 0.95);
+  --border-color: #243452;
+  --text-main: #eef4ff;
+  --text-muted: #94a9cc;
+  --staff-bg: #f7f4ec;
+  --staff-border: #33486e;
+  --shadow-soft: 0 12px 34px rgba(0, 0, 0, 0.55);
+}
+
+/* Couleurs d'accent */
+[data-accent="gold"] {
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: rgba(180, 83, 9, 0.14);
+}
+[data-theme="slate"][data-accent="gold"],
+[data-theme="night"][data-accent="gold"] {
+  --accent: #d97706;
+  --accent-hover: #b45309;
+  --accent-soft: rgba(217, 119, 6, 0.22);
+}
+
+[data-accent="sapphire"] {
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: rgba(29, 78, 216, 0.14);
+}
+[data-theme="slate"][data-accent="sapphire"],
+[data-theme="night"][data-accent="sapphire"] {
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --accent-soft: rgba(59, 130, 246, 0.22);
+}
+
+[data-accent="emerald"] {
+  --accent: #047857;
+  --accent-hover: #065f46;
+  --accent-soft: rgba(4, 120, 87, 0.14);
+}
+[data-theme="slate"][data-accent="emerald"],
+[data-theme="night"][data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-hover: #059669;
+  --accent-soft: rgba(16, 185, 129, 0.22);
+}
+
+[data-accent="burgundy"] {
+  --accent: #9f1239;
+  --accent-hover: #881337;
+  --accent-soft: rgba(159, 18, 57, 0.14);
+}
+[data-theme="slate"][data-accent="burgundy"],
+[data-theme="night"][data-accent="burgundy"] {
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+  --accent-soft: rgba(225, 29, 72, 0.22);
+}
+
+/* Typographies : 5 styles appliqués à tout le corps de page, aux contrôles et aux titres */
+[data-font="sans"] {
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+[data-font="serif"] {
+  --font-body: Georgia, "Times New Roman", serif;
+  --font-display: "Cormorant Garamond", Georgia, serif;
+}
+[data-font="editorial"] {
+  --font-body: "Lora", Georgia, serif;
+  --font-display: "Playfair Display", Georgia, serif;
+}
+[data-font="rounded"] {
+  --font-body: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Nunito", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+[data-font="mono"] {
+  --font-body: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Composants thématisés */
+body {
+  background-color: var(--bg-page);
+  color: var(--text-main);
+  font-family: var(--font-body);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+button, input, select, textarea { font-family: inherit; }
+.font-display { font-family: var(--font-display); }
+.theme-card { background-color: var(--bg-card); border: 1px solid var(--border-color); box-shadow: var(--shadow-soft); }
+.theme-card-alt { background-color: var(--bg-card-alt); border: 1px solid var(--border-color); }
+.theme-nav { background-color: var(--bg-nav); border-bottom: 1px solid var(--border-color); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.text-muted { color: var(--text-muted); }
+.btn-accent { background-color: var(--accent); color: var(--accent-text); transition: background-color 0.15s ease, transform 0.1s ease; }
+.btn-accent:hover:not(:disabled) { background-color: var(--accent-hover); }
+.btn-accent:active:not(:disabled) { transform: scale(0.98); }
+.btn-soft { background-color: var(--bg-card-alt); color: var(--text-main); border: 1px solid var(--border-color); transition: border-color 0.15s ease; }
+.btn-soft:hover:not(:disabled) { border-color: var(--accent); }
+.badge-accent { background-color: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-soft); }
+.input-theme { background-color: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); }
+.input-theme:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.staff-container { background-color: var(--staff-bg); border: 1px solid var(--staff-border); }
+
+/* Curseurs tactiles */
+input[type="range"].piano-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--border-color);
+  outline: none;
+}
+input[type="range"].piano-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fff;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+/* Tiroirs latéraux, défilement et zones cliquables */
+.drawer-backdrop { background: rgba(15, 23, 42, 0.45); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); transition: opacity 0.2s ease; }
+.drawer-panel { background-color: var(--bg-card); border-left: 1px solid var(--border-color); color: var(--text-main); transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.staff-scroll::-webkit-scrollbar { width: 7px; height: 7px; }
+.staff-scroll::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 9999px; }
+.fault-col-hit { cursor: pointer; transition: fill 0.15s ease; }
+.fault-col-hit:hover { fill: rgba(180, 83, 9, 0.09); }
+
+/* Mode Exercice : calé sur la hauteur de l'écran (100dvh) */
+body.exercise-mode {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+}
+body.exercise-mode main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 0.5rem;
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}

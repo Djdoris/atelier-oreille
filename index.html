@@ -1,0 +1,1034 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="ivory" data-accent="gold" data-font="sans" data-staff="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Entraînez votre oreille musicale au piano et à la voix : accords, progressions du répertoire, dictées mélodiques, intervalles, déchiffrage chanté et dépistage de fautes." />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="fr_FR" />
+  <meta property="og:title" content="Atelier d'Oreille Musicale — Piano &amp; Voix" />
+  <meta property="og:description" content="7 ateliers interactifs avec reconnaissance micro en direct, partitions gravées et programmes d'entraînement personnalisés." />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Atelier d'Oreille Musicale — Piano &amp; Voix" />
+  <meta name="twitter:description" content="7 ateliers interactifs avec reconnaissance micro en direct, partitions gravées et programmes d'entraînement personnalisés." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Oreille Musicale" />
+  <meta name="theme-color" content="#b45309" />
+  <title>Atelier d'Oreille Musicale</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="apple-touch-icon" href="favicon.svg" />
+  <link rel="manifest" href="manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,600;0,700;1,400&family=Nunito:wght@400;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="min-h-screen antialiased flex flex-col">
+
+  <!-- BANDEAU UNIQUE DE NAVIGATION & D'ÉTAT -->
+  <header class="theme-nav sticky top-0 z-30 w-full">
+    <div class="max-w-7xl mx-auto px-2.5 sm:px-4 py-1.5 sm:py-2 flex flex-wrap items-center justify-between gap-2">
+      <!-- Gauche : Accueil + Atelier (ou Programme en cours) + Tonalité + Score -->
+      <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
+        <button id="navHomeBtn" type="button" title="Retour à l'accueil" class="flex items-center gap-2 p-1 rounded-xl hover:opacity-85 transition cursor-pointer shrink-0">
+          <span class="w-8 h-8 rounded-xl btn-accent flex items-center justify-center font-bold text-base shadow-sm">𝄞</span>
+          <span id="navBrandText" class="font-display font-bold text-base sm:text-lg tracking-tight hidden sm:inline">Atelier d'Oreille Musicale</span>
+        </button>
+
+        <select id="quickNavSelect" aria-label="Changer d'atelier" class="input-theme rounded-xl px-2.5 py-1.5 text-xs sm:text-sm font-semibold cursor-pointer hidden">
+          <option value="home">Accueil</option>
+          <option value="single_chord">1. Accords isolés</option>
+          <option value="progression">2. Progressions</option>
+          <option value="melody">3. Dictées mélodiques</option>
+          <option value="interval">4. Intervalles</option>
+          <option value="sight_singing">5. Déchiffrage chanté</option>
+          <option value="faults">6. Dépistage de fautes</option>
+          <option value="chord_arpeggio">7. Arpèges chantés</option>
+        </select>
+
+        <!-- Indicateur discret lorsqu'un programme est en cours -->
+        <div id="programSessionPill" class="hidden badge-accent rounded-xl px-2.5 py-1 items-center gap-2 text-[11px] sm:text-xs font-semibold max-w-full">
+          <span id="programSessionLabel" class="truncate max-w-[200px] sm:max-w-[320px]">Programme</span>
+          <button id="exitProgramSessionBtn" type="button" class="btn-soft px-2 py-0.5 rounded-lg text-[10px] sm:text-[11px] font-semibold cursor-pointer shrink-0">
+            Quitter
+          </button>
+        </div>
+
+        <span id="exKeyPill" class="hidden badge-accent px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold shrink-0">Do majeur</span>
+        <span id="exScoreBadge" class="hidden theme-card-alt px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-semibold shrink-0">0 / 0</span>
+      </div>
+
+      <!-- Droite : État d'écoute + Micro + Paramètres + Apparence + Compte -->
+      <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+        <div id="listenStatePill" class="hidden theme-card-alt px-2.5 py-1.5 rounded-xl items-center gap-1.5 text-[11px] sm:text-xs font-semibold">
+          <span id="listenStateDot" class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+          <span id="listenStateText">Prêt</span>
+        </div>
+
+        <button id="navMicBtn" type="button" class="theme-card-alt rounded-xl px-2.5 py-1 flex items-center gap-2 cursor-pointer hover:border-amber-500 transition">
+          <span id="navMicDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+          <div class="flex flex-col items-start">
+            <span id="navMicLabel" class="text-[11px] sm:text-xs font-semibold leading-tight">Micro prêt</span>
+            <div class="w-14 h-1 rounded-full bg-slate-300/60 overflow-hidden mt-0.5">
+              <div id="navMicMiniBar" class="h-full w-0 bg-emerald-500 transition-[width] duration-75"></div>
+            </div>
+          </div>
+        </button>
+
+        <button id="openExerciseDrawerBtn" type="button" title="Paramètres de l'atelier" class="btn-soft px-2.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer hidden">
+          <span>⚙</span><span class="hidden lg:inline">Paramètres</span>
+        </button>
+
+        <button id="openGlobalDrawerBtn" type="button" title="Apparence & Audio" class="btn-soft px-2.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer">
+          <span>🎨</span><span class="hidden lg:inline">Apparence</span>
+        </button>
+
+        <button id="navAccountBtn" type="button" title="Compte utilisateur" class="btn-soft px-2.5 py-2 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer">
+          <span>👤</span><span id="navAccountLabel" class="hidden sm:inline max-w-[110px] truncate">Connexion</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-[80] flex flex-col gap-2 pointer-events-none max-w-sm"></div>
+
+  <main id="mainContainer" class="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col">
+
+    <!-- VUE 0 : PAGE D'ACCUEIL -->
+    <section id="view-home" class="space-y-4 sm:space-y-5">
+      <div class="theme-card rounded-2xl sm:rounded-3xl px-5 py-4 sm:px-6 sm:py-5 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3 min-w-0">
+          <h1 class="font-display text-2xl sm:text-3xl font-bold tracking-tight">Atelier d'Oreille Musicale</h1>
+          <span class="badge-accent hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold">Piano &amp; Voix</span>
+          <p class="w-full text-xs sm:text-sm text-muted">Choisissez un atelier ci-dessous : le microphone s'active automatiquement lorsque vous entrez dans un exercice d'écoute.</p>
+        </div>
+      </div>
+
+      <!-- Grille symétrique 2×4 des Ateliers -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <button type="button" data-goto="single_chord" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">♩</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">1. Accords isolés</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Triades, 7es et 9es avec validation stricte du renversement.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="progression" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">♫</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">2. Progressions</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Aléatoires ou issues du répertoire, transposées dans les 24 tons.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="melody" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">𝄞</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">3. Dictées mélodiques</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Monodie ou contrepoint à 2 voix avec détection rapide.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="interval" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">🎹</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano / Voix</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">4. Intervalles</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Écoute au piano ou chantés en audition intérieure.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="sight_singing" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">🎤</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Voix</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">5. Déchiffrage chanté</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">7 clés, rythme libre ou imposé, paroles et écoute interne.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="faults" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">🔍</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Lecture</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">6. Dépistage de fautes</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Touchez les erreurs sur mélodie, accords ou choral.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button type="button" data-goto="chord_arpeggio" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">🎶</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Voix</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">7. Arpèges chantés</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Chantez chaque note d'un accord affiché ou chiffré.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
+        </button>
+
+        <button id="homeOpenCatalogBtn" type="button" class="theme-card rounded-2xl sm:rounded-3xl p-5 text-left hover:scale-[1.01] transition flex flex-col justify-between gap-3 cursor-pointer">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">🎼</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Répertoire</span>
+            </div>
+            <h2 class="font-display text-lg font-bold leading-snug">Catalogue sur portée</h2>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Parcourez, écoutez et sélectionnez vos progressions.</p>
+          </div>
+          <span class="text-xs font-semibold" style="color: var(--accent);">Explorer →</span>
+        </button>
+      </div>
+
+      <!-- SECTION : MES PROGRAMMES D'ENTRAÎNEMENT -->
+      <div id="homeProgramsSection" class="theme-card rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 class="font-display text-xl sm:text-2xl font-bold leading-tight">Mes programmes d'entraînement</h2>
+            <p class="text-xs sm:text-sm text-muted">Enchaînez plusieurs ateliers avec leurs propres réglages et suivez votre régularité jour après jour.</p>
+          </div>
+          <button id="homeNewProgramBtn" type="button" class="btn-accent px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer shadow-sm">
+            + Nouveau programme
+          </button>
+        </div>
+
+        <div id="homeProgramsGuestNotice" class="theme-card-alt rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <p class="text-xs sm:text-sm text-muted">
+            Connectez-vous ou créez un compte pour composer, sauvegarder et retrouver vos programmes sur tous vos appareils.
+          </p>
+          <button id="homeProgramsLoginBtn" type="button" class="btn-soft px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
+            👤 Se connecter
+          </button>
+        </div>
+
+        <div id="homeProgramsEmpty" class="hidden theme-card-alt rounded-2xl p-4 text-xs sm:text-sm text-muted">
+          Vous n'avez pas encore créé de programme. Cliquez sur <strong>+ Nouveau programme</strong> pour composer votre première séance sur mesure.
+        </div>
+
+        <div id="homeProgramsGrid" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+      </div>
+
+      <!-- PIED DE PAGE CONTACT & CONFIDENTIALITÉ -->
+      <footer class="text-center text-[11px] sm:text-xs text-muted px-2 pt-1 pb-2 leading-relaxed space-y-1.5">
+        <p>
+          Cher utilisateur, j'espère que cette application vous sera utile. N'hésitez pas à me faire part de vos remarques et suggestions, ou à me signaler d'éventuelles erreurs à l'adresse
+          <a href="mailto:joris.crocombette@gmail.com" class="underline underline-offset-2 font-medium hover:opacity-80" style="color: var(--accent);">joris.crocombette@gmail.com</a>.
+        </p>
+        <p>
+          🔒 L'audio du microphone est analysé 100 % localement sur votre appareil et n'est jamais enregistré ni envoyé sur un serveur. Aucune adresse e-mail n'est collectée.
+        </p>
+      </footer>
+    </section>
+
+    <!-- VUE 1 : ESPACE D'EXERCICE ÉPURÉ -->
+    <section id="view-exercise" class="hidden flex-1 min-h-0 flex flex-col gap-2">
+      <!-- Panneau déroulant d'informations sur l'extrait du répertoire (uniquement à la demande via "?") -->
+      <div id="progInfoPanel" class="hidden theme-card rounded-2xl px-3.5 py-2 text-xs sm:text-sm flex items-start justify-between gap-3 shrink-0 border-l-4" style="border-left-color: var(--accent);">
+        <div id="progInfoContent" class="space-y-0.5 leading-snug"></div>
+        <button id="closeProgInfoBtn" type="button" aria-label="Fermer les informations" class="btn-soft w-7 h-7 rounded-lg text-xs font-bold shrink-0 cursor-pointer">✕</button>
+      </div>
+
+      <!-- Zone Partition Principale : occupe tout l'espace vertical restant -->
+      <div class="theme-card rounded-2xl sm:rounded-3xl p-1.5 sm:p-3 flex-1 min-h-0 flex flex-col gap-1 sm:gap-1.5">
+
+        <!-- Ligne supérieure épurée : consigne fine + infos répertoire (?) + avancement -->
+        <div class="flex items-center justify-between gap-1.5 shrink-0 px-0.5">
+          <div id="feedbackCard" class="flex-1 min-w-0 px-1 py-0.5 text-[11px] sm:text-xs leading-snug text-muted">
+            <div id="feedbackContent">Cliquez sur <strong>Nouveau</strong> pour lancer l'écoute.</div>
+            <div id="faultExplanations" class="hidden space-y-1 pt-1 text-xs"></div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button id="btnProgInfo" type="button" title="Voir d'où est tirée cette progression" class="hidden btn-soft px-2 py-0.5 rounded-lg text-xs font-bold cursor-pointer">?</button>
+            <span id="staffProgressBadge" class="badge-accent px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-mono font-semibold shrink-0">Prêt</span>
+          </div>
+        </div>
+
+        <!-- Partition SVG 100 % adaptative, centrée horizontalement et verticalement -->
+        <div class="staff-container staff-scroll flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden rounded-xl sm:rounded-2xl p-1 sm:p-2.5 flex flex-col items-center justify-center">
+          <svg id="mainStaffSvg" viewBox="0 0 820 290" class="w-full max-w-full max-h-full h-auto block mx-auto select-none" role="img" aria-label="Partition musicale"></svg>
+        </div>
+
+        <!-- Barre de pulsation visuelle (rythme imposé) -->
+        <div id="sightBeatBar" class="hidden theme-card-alt rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-muted">Pulsation</span>
+            <div id="sightBeatDots" class="flex items-center gap-1.5"></div>
+          </div>
+          <span id="sightBeatPhaseText" class="text-xs font-mono font-semibold">Prêt pour le décompte</span>
+        </div>
+
+        <!-- Jauge d'intonation vocale compacte -->
+        <div id="vocalLiveBox" class="hidden theme-card-alt rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2">
+            <span class="text-base">🎤</span>
+            <span id="vocalToleranceLabel" class="hidden sm:inline text-[11px] font-semibold text-muted">Voix (±70 c)</span>
+            <span id="vocalLiveNote" class="text-xs sm:text-sm font-bold font-mono">En attente de votre voix...</span>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <!-- Accordeur horizontal centré sur 0 cent -->
+            <div class="relative w-28 sm:w-36 h-3 rounded-full bg-slate-300/60 overflow-hidden" aria-label="Accordeur vocal">
+              <div class="absolute inset-y-0 left-1/2 -translate-x-1/2 w-0.5 bg-slate-500/70"></div>
+              <div id="vocalTunerNeedle" class="absolute top-0.5 bottom-0.5 left-1/2 -translate-x-1/2 w-2 rounded-full bg-emerald-500 transition-[left,background-color] duration-75"></div>
+            </div>
+            <div class="w-16 sm:w-20 h-2 rounded-full bg-slate-300/60 overflow-hidden">
+              <div id="vocalHoldBar" class="h-full w-0 bg-emerald-500 transition-[width] duration-75"></div>
+            </div>
+            <span id="vocalCentsReadout" class="text-[11px] font-mono text-muted w-12 text-right">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Barre de transport flottante compacte (adaptée mobile et tablette) -->
+      <div class="sticky bottom-1 sm:bottom-1.5 z-20 flex justify-center shrink-0 pointer-events-none px-0.5 sm:px-1">
+        <div class="pointer-events-auto theme-card backdrop-blur-md rounded-full p-0.5 sm:p-1.5 shadow-md border flex flex-wrap items-center justify-center gap-1 sm:gap-1.5" style="border-color: var(--border-color);">
+          <button id="btnReplayEx" type="button" class="btn-soft min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer transition active:scale-[0.98] disabled:opacity-45">
+            ↻ Réécouter
+          </button>
+          <button id="btnNewEx" type="button" class="btn-accent min-h-[38px] sm:min-h-[44px] px-3.5 sm:px-5 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer shadow-sm transition active:scale-[0.98] disabled:opacity-45">
+            ▶ Nouveau
+          </button>
+          <button id="btnCaptureEx" type="button" disabled class="btn-soft min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer transition active:scale-[0.98] disabled:opacity-45">
+            🎤 Écouter
+          </button>
+          <button id="btnSkipEx" type="button" disabled class="btn-soft min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-sm font-medium text-muted cursor-pointer transition active:scale-[0.98] disabled:opacity-45">
+            Passer
+          </button>
+
+          <!-- Boutons Dépistage de fautes -->
+          <button id="btnValidateFaults" type="button" class="hidden btn-accent min-h-[38px] sm:min-h-[44px] px-3 sm:px-4 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer shadow-sm transition active:scale-[0.98] disabled:opacity-45">
+            Valider
+          </button>
+          <button id="btnPlayCorrectFaults" type="button" class="hidden btn-soft min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer transition active:scale-[0.98] disabled:opacity-45">
+            Version correcte
+          </button>
+          <button id="btnPlayFaultyAgain" type="button" class="hidden btn-soft min-h-[38px] sm:min-h-[44px] px-2.5 sm:px-3.5 rounded-full text-[11px] sm:text-sm font-semibold cursor-pointer transition active:scale-[0.98] disabled:opacity-45">
+            Version fautive
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TIROIR 1 : PARAMÈTRES CONTEXTUELS DE L'EXERCICE (réutilisé aussi pour les étapes de programme) -->
+  <div id="exerciseDrawerBackdrop" class="drawer-backdrop fixed inset-0 z-50 hidden opacity-0"></div>
+  <aside id="exerciseDrawer" class="drawer-panel fixed top-0 right-0 bottom-0 z-[60] w-full max-w-md translate-x-full flex flex-col shadow-2xl">
+    <div class="p-4 sm:p-5 border-b flex items-center justify-between" style="border-color: var(--border-color);">
+      <h2 id="exerciseDrawerTitle" class="font-display text-xl font-bold">Paramètres</h2>
+      <button id="closeExerciseDrawerBtn" type="button" class="btn-soft w-9 h-9 rounded-xl font-bold cursor-pointer">✕</button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+      <div class="space-y-1.5">
+        <label class="text-xs font-semibold uppercase tracking-wider text-muted">Tonalité (24 + Aléatoire + Atonal)</label>
+        <select id="keySelect" class="input-theme w-full rounded-xl px-3 py-2.5 text-sm">
+          <option value="random" selected>Aléatoire (majeure ou mineure)</option>
+          <option value="atonal">Atonal (sans armure, chromatique)</option>
+          <optgroup label="Tonalités majeures (13)">
+            <option value="C_maj">Do majeur</option><option value="G_maj">Sol majeur</option><option value="D_maj">Ré majeur</option>
+            <option value="A_maj">La majeur</option><option value="E_maj">Mi majeur</option><option value="B_maj">Si majeur</option>
+            <option value="Fs_maj">Fa♯ majeur</option><option value="F_maj">Fa majeur</option><option value="Bb_maj">Si♭ majeur</option>
+            <option value="Eb_maj">Mi♭ majeur</option><option value="Ab_maj">La♭ majeur</option><option value="Db_maj">Ré♭ majeur</option>
+            <option value="Gb_maj">Sol♭ majeur</option>
+          </optgroup>
+          <optgroup label="Tonalités mineures (12)">
+            <option value="A_min">La mineur</option><option value="E_min">Mi mineur</option><option value="B_min">Si mineur</option>
+            <option value="Fs_min">Fa♯ mineur</option><option value="Cs_min">Do♯ mineur</option><option value="Gs_min">Sol♯ mineur</option>
+            <option value="D_min">Ré mineur</option><option value="G_min">Sol mineur</option><option value="C_min">Do mineur</option>
+            <option value="F_min">Fa mineur</option><option value="Bb_min">Si♭ mineur</option><option value="Eb_min">Mi♭ mineur</option>
+          </optgroup>
+        </select>
+      </div>
+
+      <!-- Paramètres 1 : Accords isolés -->
+      <div id="settings-single_chord" class="ex-settings-pane hidden space-y-4">
+        <div class="space-y-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-muted">Renversements</span>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="0" checked class="single-inv-cb" /> Fondamental</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="1" checked class="single-inv-cb" /> 1er renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="2" checked class="single-inv-cb" /> 2e renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="3" checked class="single-inv-cb" /> 3e renv. (7e)</label>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Qualités d'accords</span>
+            <div class="flex gap-1">
+              <button type="button" data-qtarget="single" data-qpreset="all" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Tout</button>
+              <button type="button" data-qtarget="single" data-qpreset="triads" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Triades</button>
+              <button type="button" data-qtarget="single" data-qpreset="dom_alt" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Dom. &amp; alt.</button>
+            </div>
+          </div>
+          <div id="singleQualityGrid" class="grid grid-cols-2 gap-2"></div>
+        </div>
+        <label class="flex items-center gap-2.5 text-sm cursor-pointer"><input id="singleAutoNextToggle" type="checkbox" checked /><span>Enchaîner automatiquement après réussite</span></label>
+      </div>
+
+      <!-- Paramètres 2 : Progressions -->
+      <div id="settings-progression" class="ex-settings-pane hidden space-y-4">
+        <div class="space-y-1.5">
+          <label class="text-xs font-semibold uppercase tracking-wider text-muted">Source</label>
+          <select id="progSourceSelect" class="input-theme w-full rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="random" selected>Génération aléatoire (2 à 10 accords)</option>
+            <option value="custom">Répertoire musical (transposé)</option>
+          </select>
+        </div>
+        <div id="progRandomOptions" class="space-y-4">
+          <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Nombre d'accords
+            <select id="progLengthSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
+              <option value="2">2 accords</option><option value="3">3 accords</option><option value="4" selected>4 accords</option>
+              <option value="5">5 accords</option><option value="6">6 accords</option><option value="8">8 accords</option><option value="10">10 accords</option>
+            </select>
+          </label>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="0" checked class="prog-inv-cb" /> Fondamental</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="1" checked class="prog-inv-cb" /> 1er renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="2" checked class="prog-inv-cb" /> 2e renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="3" checked class="prog-inv-cb" /> 3e renv. (7e)</label>
+          </div>
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold uppercase tracking-wider text-muted">Qualités</span>
+              <div class="flex gap-1">
+                <button type="button" data-qtarget="prog" data-qpreset="all" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Tout</button>
+                <button type="button" data-qtarget="prog" data-qpreset="triads" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Triades</button>
+                <button type="button" data-qtarget="prog" data-qpreset="dom_alt" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Dom. &amp; alt.</button>
+              </div>
+            </div>
+            <div id="progQualityGrid" class="grid grid-cols-2 gap-2"></div>
+          </div>
+        </div>
+        <div id="progCustomOptions" class="hidden space-y-3">
+          <button id="btnOpenRepBrowserFromDrawer" type="button" class="btn-accent w-full py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
+            🎼 Ouvrir le catalogue visuel sur portée
+          </button>
+          <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Compositeur<select id="progFilterComposer" class="input-theme rounded-xl px-3 py-2 text-sm font-normal"></select></label>
+          <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Style<select id="progFilterStyle" class="input-theme rounded-xl px-3 py-2 text-sm font-normal"></select></label>
+          <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Œuvre<select id="progFilterWork" class="input-theme rounded-xl px-3 py-2 text-sm font-normal"></select></label>
+          <p id="progCustomMatchCount" class="text-xs text-muted"></p>
+        </div>
+      </div>
+
+      <!-- Paramètres 3 : Dictées mélodiques -->
+      <div id="settings-melody" class="ex-settings-pane hidden space-y-4">
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Mode
+          <select id="melodyVoiceModeSelect" class="input-theme rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="1" selected>1 voix (Monodie)</option>
+            <option value="2">2 voix (Contrepoint Soprano &amp; Basse)</option>
+          </select>
+        </label>
+        <div id="melody1VOptions" class="space-y-3">
+          <div class="grid grid-cols-2 gap-2">
+            <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Longueur
+              <select id="melodyLengthSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+                <option value="3">3 notes</option><option value="4">4 notes</option><option value="5" selected>5 notes</option>
+                <option value="6">6 notes</option><option value="8">8 notes</option><option value="10">10 notes</option><option value="12">12 notes</option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Ambitus
+              <select id="melodyAmbitusSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+                <option value="12" selected>1 octave</option><option value="19">1 oct. ½</option><option value="24">2 octaves</option>
+              </select>
+            </label>
+          </div>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Contenu
+            <select id="melodyChromaticSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
+              <option value="diatonic" selected>Diatonique pur</option><option value="chromatic">Chromatique</option>
+            </select>
+          </label>
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold uppercase tracking-wider text-muted">Intervalles autorisés</span>
+              <div class="flex gap-1">
+                <button type="button" data-step-target="mel" data-step-preset="conjoint" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Conjoint</button>
+                <button type="button" data-step-target="mel" data-step-preset="common" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">≤ 5J</button>
+                <button type="button" data-step-target="mel" data-step-preset="all" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Tout</button>
+              </div>
+            </div>
+            <div id="melodyStepGrid" class="grid grid-cols-4 gap-1.5"></div>
+          </div>
+        </div>
+        <div id="melody2VOptions" class="hidden space-y-2">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Nombre de temps
+            <select id="melody2VLengthSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
+              <option value="4">4 temps</option><option value="5">5 temps</option><option value="6" selected>6 temps</option><option value="8">8 temps</option>
+            </select>
+          </label>
+        </div>
+        <label class="flex flex-col gap-1 text-xs font-semibold text-muted">
+          <div class="flex justify-between"><span>Tempo</span><span id="melodyTempoLabel" class="font-mono">84 BPM</span></div>
+          <input id="melodyTempoRange" type="range" min="54" max="128" step="4" value="84" class="piano-slider mt-1" />
+        </label>
+      </div>
+
+      <!-- Paramètres 4 : Intervalles -->
+      <div id="settings-interval" class="ex-settings-pane hidden space-y-4">
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Mode de réponse
+          <select id="intervalSubmodeSelect" class="input-theme rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="piano" selected>1. Écoute → Piano</option>
+            <option value="voice">2. Audition intérieure → Voix</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Direction
+          <select id="intervalDirSelect" class="input-theme rounded-xl px-3 py-2.5 text-sm font-normal">
+            <option value="asc" selected>Ascendant</option>
+            <option value="desc">Descendant</option>
+            <option value="mixed">Mixte (asc. ou desc.)</option>
+            <option value="harmonic">Harmonique (Mode Piano uniquement)</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">
+          <div class="flex justify-between"><span>Tolérance vocale (Mode Voix)</span><span id="vocalTolLabel" class="font-mono">±70 cents</span></div>
+          <input id="vocalTolRange" type="range" min="40" max="90" step="5" value="70" class="piano-slider mt-1" />
+        </label>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Intervalles inclus</span>
+            <div class="flex gap-1">
+              <button type="button" data-ipreset="all" class="ipreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Tous</button>
+              <button type="button" data-ipreset="octave" class="ipreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">≤ 8J</button>
+            </div>
+          </div>
+          <div id="intervalGrid" class="grid grid-cols-4 gap-1.5"></div>
+        </div>
+        <label class="flex items-center gap-2.5 text-sm cursor-pointer"><input id="intervalAutoNextToggle" type="checkbox" checked /><span>Intervalle suivant automatique</span></label>
+      </div>
+
+      <!-- Paramètres 5 : Déchiffrage chanté -->
+      <div id="settings-sight_singing" class="ex-settings-pane hidden space-y-4">
+        <div class="grid grid-cols-2 gap-2">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Mode rythmique
+            <select id="sightRhythmModeSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="free" selected>Rythme libre</option>
+              <option value="imposed">Rythme imposé</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Mesure
+            <select id="sightMeterSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <optgroup label="Mesures binaires">
+                <option value="2/4">2/4 (binaire)</option>
+                <option value="3/4">3/4 (3 temps)</option>
+                <option value="4/4" selected>4/4 (4 temps)</option>
+                <option value="2/2">2/2 (alla breve)</option>
+              </optgroup>
+              <optgroup label="Mesures ternaires">
+                <option value="6/8">6/8 (ternaire · 2 temps)</option>
+                <option value="9/8">9/8 (ternaire · 3 temps)</option>
+                <option value="12/8">12/8 (ternaire · 4 temps)</option>
+              </optgroup>
+            </select>
+          </label>
+        </div>
+        <div id="sightRhythmDrawerOptions" class="hidden space-y-3 theme-card-alt rounded-2xl p-3">
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span id="sightRhythmCellsHeading" class="text-xs font-semibold uppercase tracking-wider text-muted">Cellules rythmiques (binaire)</span>
+              <div class="flex flex-wrap gap-1">
+                <button type="button" data-rpreset="simple" class="rpreset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Simple</button>
+                <button type="button" data-rpreset="moderate" class="rpreset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Interm.</button>
+                <button type="button" data-rpreset="sixteenths" class="rpreset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">+ Doubles</button>
+                <button type="button" data-rpreset="all" class="rpreset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Tout</button>
+              </div>
+            </div>
+            <div id="sightRhythmCellGrid" class="grid grid-cols-2 gap-1.5"></div>
+          </div>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">
+            <div class="flex justify-between"><span>Tempo imposé (pulsation)</span><span id="sightBpmLabel" class="font-mono">72 BPM</span></div>
+            <input id="sightBpmRange" type="range" min="44" max="96" step="4" value="72" class="piano-slider mt-1" />
+          </label>
+          <label class="flex items-center gap-2 text-xs cursor-pointer">
+            <input id="sightMetronomeClickToggle" type="checkbox" checked />
+            <span>Clic métronome discret pendant le chant (aigu, hors bande vocale)</span>
+          </label>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Longueur (4 à 24 notes)
+            <select id="sightLengthSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="4">4 notes</option><option value="6">6 notes</option><option value="8" selected>8 notes</option>
+              <option value="10">10 notes</option><option value="12">12 notes</option><option value="16">16 notes</option>
+              <option value="20">20 notes</option><option value="24">24 notes</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Clé (7 clés)
+            <select id="sightClefSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="treble" selected>Clé de Sol (2e ligne)</option>
+              <option value="ut1">Clé d'Ut 1re ligne</option>
+              <option value="ut2">Clé d'Ut 2e ligne</option>
+              <option value="ut3">Clé d'Ut 3e ligne (Alto)</option>
+              <option value="ut4">Clé d'Ut 4e ligne (Ténor)</option>
+              <option value="bass3">Clé de Fa 3e ligne</option>
+              <option value="bass">Clé de Fa 4e ligne</option>
+              <option value="random">Aléatoire (7 clés)</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Écoute interne
+            <select id="sightInternalSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="1" selected>Toutes les notes</option>
+              <option value="2">Chanter 1 note sur 2</option>
+              <option value="3">Chanter 1 note sur 3</option>
+              <option value="4">Chanter 1 note sur 4</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Contenu
+            <select id="sightChromaticSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="diatonic" selected>Diatonique</option><option value="chromatic">Avec chromatismes</option>
+            </select>
+          </label>
+        </div>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Intervalles autorisés</span>
+            <div class="flex gap-1">
+              <button type="button" data-step-target="sight" data-step-preset="conjoint" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Conjoint</button>
+              <button type="button" data-step-target="sight" data-step-preset="common" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">≤ 5J</button>
+              <button type="button" data-step-target="sight" data-step-preset="all" class="step-preset-btn btn-soft px-2 py-0.5 rounded text-[10px] cursor-pointer">Tout</button>
+            </div>
+          </div>
+          <div id="sightStepGrid" class="grid grid-cols-4 gap-1.5"></div>
+        </div>
+        <label class="flex items-center gap-2.5 text-sm cursor-pointer">
+          <input id="sightWithLyricsToggle" type="checkbox" />
+          <span>Afficher des paroles sous la portée</span>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold text-muted">
+          Paroles personnalisées (syllabes séparées par espaces ou tirets, optionnel)
+          <textarea id="sightCustomLyricsInput" rows="2" placeholder="Ex. Sous le ciel clair d'au-tom-ne..." class="input-theme rounded-xl px-3 py-2 text-xs font-normal"></textarea>
+        </label>
+      </div>
+
+      <!-- Paramètres 6 : Dépistage de fautes -->
+      <div id="settings-faults" class="ex-settings-pane hidden space-y-4">
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Type de partition
+          <select id="faultSubmodeSelect" class="input-theme rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="melody" selected>Mélodie (8 à 12 notes)</option>
+            <option value="chords">Série d'accords (5 à 8 accords)</option>
+            <option value="chorale">Choral à 4 voix (style Bach)</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Nombre de fautes
+          <select id="faultCountSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
+            <option value="1">1 faute</option><option value="2" selected>2 fautes</option><option value="3">3 fautes</option><option value="4">4 fautes</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Difficulté
+          <select id="faultDiffSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
+            <option value="easy">Facile</option><option value="moderate" selected>Moyen</option><option value="subtle">Difficile</option>
+          </select>
+        </label>
+      </div>
+
+      <!-- Paramètres 7 : Arpèges chantés -->
+      <div id="settings-chord_arpeggio" class="ex-settings-pane hidden space-y-4">
+        <div class="grid grid-cols-2 gap-2">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Affichage de l'accord
+            <select id="arpDisplaySelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="notes" selected>Toutes les notes</option>
+              <option value="figured">Basse + chiffrage</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Ordre de chant
+            <select id="arpOrderSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="asc" selected>Ascendant (basse → aigu)</option>
+              <option value="desc">Descendant (aigu → basse)</option>
+            </select>
+          </label>
+        </div>
+        <div class="space-y-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-muted">Renversements</span>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="0" checked class="arp-inv-cb" /> Fondamental</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="1" checked class="arp-inv-cb" /> 1er renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="2" checked class="arp-inv-cb" /> 2e renv.</label>
+            <label class="theme-card-alt rounded-xl px-3 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer"><input type="checkbox" value="3" checked class="arp-inv-cb" /> 3e renv. (7e)</label>
+          </div>
+        </div>
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Qualités d'accords</span>
+            <div class="flex gap-1">
+              <button type="button" data-qtarget="arp" data-qpreset="all" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Tout</button>
+              <button type="button" data-qtarget="arp" data-qpreset="triads" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Triades</button>
+              <button type="button" data-qtarget="arp" data-qpreset="dom_alt" class="qpreset-btn btn-soft px-2 py-0.5 rounded text-[11px] cursor-pointer">Dom. &amp; alt.</button>
+            </div>
+          </div>
+          <div id="arpQualityGrid" class="grid grid-cols-2 gap-2"></div>
+        </div>
+        <label class="flex items-center gap-2.5 text-sm cursor-pointer"><input id="arpAutoNextToggle" type="checkbox" checked /><span>Enchaîner automatiquement après réussite</span></label>
+      </div>
+    </div>
+
+    <div class="p-4 border-t" style="border-color: var(--border-color);">
+      <button id="applyExerciseSettingsBtn" type="button" class="btn-accent w-full py-3 rounded-xl text-sm font-semibold cursor-pointer">
+        Appliquer et lancer un nouvel exercice
+      </button>
+    </div>
+  </aside>
+
+  <!-- TIROIR 2 : APPARENCE & AUDIO -->
+  <div id="globalDrawerBackdrop" class="drawer-backdrop fixed inset-0 z-50 hidden opacity-0"></div>
+  <aside id="globalDrawer" class="drawer-panel fixed top-0 right-0 bottom-0 z-[60] w-full max-w-md translate-x-full flex flex-col shadow-2xl">
+    <div class="p-4 sm:p-5 border-b flex items-center justify-between" style="border-color: var(--border-color);">
+      <h2 class="font-display text-xl font-bold">Apparence &amp; Audio</h2>
+      <button id="closeGlobalDrawerBtn" type="button" class="btn-soft w-9 h-9 rounded-xl font-bold cursor-pointer">✕</button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-6">
+      <div class="space-y-3.5">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-muted">Personnalisation</h3>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" data-set-theme="paper" class="btn-soft px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer">Clair</button>
+          <button type="button" data-set-theme="ivory" class="btn-soft px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer">Ivoire</button>
+          <button type="button" data-set-theme="slate" class="btn-soft px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer">Ardoise</button>
+          <button type="button" data-set-theme="night" class="btn-soft px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer">Nuit</button>
+        </div>
+        <div class="grid grid-cols-4 gap-2">
+          <button type="button" data-set-accent="gold" class="btn-soft py-2 rounded-xl text-xs font-semibold cursor-pointer">Ocre</button>
+          <button type="button" data-set-accent="sapphire" class="btn-soft py-2 rounded-xl text-xs font-semibold cursor-pointer">Marine</button>
+          <button type="button" data-set-accent="emerald" class="btn-soft py-2 rounded-xl text-xs font-semibold cursor-pointer">Sapin</button>
+          <button type="button" data-set-accent="burgundy" class="btn-soft py-2 rounded-xl text-xs font-semibold cursor-pointer">Carmin</button>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <label class="flex flex-col gap-1 text-xs font-medium">Typographie
+            <select id="uiFontSelect" class="input-theme rounded-xl px-3 py-2 text-xs">
+              <option value="sans">Sans-serif (Inter)</option>
+              <option value="serif">Classique (Serif)</option>
+              <option value="editorial">Édition musicale (Lora)</option>
+              <option value="rounded">Douce &amp; arrondie (Nunito)</option>
+              <option value="mono">Studio / Technique (Mono)</option>
+            </select>
+          </label>
+          <label class="flex flex-col gap-1 text-xs font-medium">Taille de la portée
+            <select id="uiStaffSizeSelect" class="input-theme rounded-xl px-3 py-2 text-xs">
+              <option value="compact">Compacte</option><option value="normal" selected>Normale</option><option value="large">Grande</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <hr style="border-color: var(--border-color);" />
+
+      <div class="space-y-3.5">
+        <h3 class="text-xs font-semibold uppercase tracking-wider text-muted">Piano Acoustique</h3>
+        <label class="flex flex-col gap-1 text-xs font-medium">Timbre / Brillance
+          <select id="timbreSelect" class="input-theme rounded-xl px-3 py-2 text-xs">
+            <option value="warm">Chaleureux (feutre doux)</option>
+            <option value="balanced" selected>Équilibré (concert)</option>
+            <option value="clear">Clair (articulé)</option>
+          </select>
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-medium">
+          <div class="flex justify-between"><span>Volume référence</span><span id="volLabel" class="font-mono font-semibold">135 %</span></div>
+          <input id="volRange" type="range" min="0.2" max="2.0" step="0.05" value="1.35" class="piano-slider" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-medium">
+          <div class="flex justify-between"><span>Réverbération</span><span id="revLabel" class="font-mono font-semibold">15 %</span></div>
+          <input id="revRange" type="range" min="0" max="0.65" step="0.02" value="0.15" class="piano-slider" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-medium">
+          <div class="flex justify-between"><span>Diapason La3</span><span class="font-mono"><strong id="a4Label">440</strong> Hz</span></div>
+          <input id="a4Input" type="number" min="430" max="450" step="1" value="440" class="input-theme rounded-xl px-3 py-2 text-sm" />
+        </label>
+      </div>
+
+      <hr style="border-color: var(--border-color);" />
+
+      <div class="space-y-3.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-semibold uppercase tracking-wider text-muted">Microphone &amp; Calibrage</h3>
+          <span id="drawerNoiseReadout" class="text-[11px] font-mono text-muted">Bruit : —</span>
+        </div>
+        <label class="flex flex-col gap-1 text-xs font-medium">
+          <div class="flex justify-between"><span>Préampli micro</span><span id="preampLabel" class="font-mono font-semibold">×8</span></div>
+          <input id="preampRange" type="range" min="1" max="20" step="1" value="8" class="piano-slider" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs font-medium">
+          <div class="flex justify-between"><span>Seuil d'attaque</span><span id="threshLabel" class="font-mono font-semibold">12 %</span></div>
+          <input id="threshRange" type="range" min="0.005" max="0.25" step="0.002" value="0.030" class="piano-slider" />
+        </label>
+        <div class="space-y-1">
+          <div class="flex justify-between text-[11px] font-mono text-muted">
+            <span id="drawerRmsText">Niveau : 0 %</span><span id="drawerThreshText">Seuil : 12 %</span>
+          </div>
+          <div class="relative w-full h-4 rounded-full bg-slate-300/60 overflow-hidden">
+            <div id="drawerMeterFill" class="h-full w-0 bg-emerald-500 transition-[width] duration-75"></div>
+            <div id="drawerThreshMarker" style="left: 12%;" class="absolute top-0 bottom-0 w-1 bg-slate-900"></div>
+          </div>
+        </div>
+        <label class="flex items-center gap-2.5 text-xs sm:text-sm cursor-pointer">
+          <input id="autoListenToggle" type="checkbox" checked /><span>Armer l'écoute automatiquement après lecture</span>
+        </label>
+        <button id="calibrateSilenceBtn" type="button" disabled class="btn-soft w-full py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-45">
+          Calibrer le silence ambiant (1 s)
+        </button>
+        <div class="theme-card-alt rounded-xl p-3 space-y-1.5">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Diagnostic micro en direct</div>
+          <div id="liveDiagnosticText" class="font-mono text-xs break-words">En attente du signal micro...</div>
+          <div id="lastCaptureText" class="font-mono text-[11px] text-muted border-t pt-1.5" style="border-color: var(--border-color);">
+            Dernière analyse : —
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MODALE ÉDITEUR DE PROGRAMME (z-40 pour que le tiroir Paramètres z-60 glisse par-dessus) -->
+  <div id="programEditorModal" class="drawer-backdrop fixed inset-0 z-40 hidden flex items-center justify-center p-2 sm:p-5">
+    <div class="theme-card rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="p-4 sm:p-5 border-b flex items-center justify-between gap-3" style="border-color: var(--border-color);">
+        <h2 id="programEditorTitle" class="font-display text-xl sm:text-2xl font-bold">Nouveau programme</h2>
+        <button id="closeProgramEditorBtn" type="button" class="btn-soft w-9 h-9 rounded-xl font-bold cursor-pointer">✕</button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+        <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">
+          Nom du programme
+          <input id="programNameInput" type="text" maxlength="50" placeholder="Ex. Échauffement 10 min, Préparation examen..." class="input-theme rounded-xl px-3 py-2.5 text-sm font-normal" />
+        </label>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-semibold uppercase tracking-wider text-muted">Étapes du programme</span>
+            <button id="addProgramStepBtn" type="button" class="btn-soft px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer">
+              + Ajouter une étape
+            </button>
+          </div>
+          <div id="programStepsList" class="space-y-2.5"></div>
+        </div>
+
+        <div id="programEditorError" class="hidden rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"></div>
+      </div>
+
+      <div class="p-4 border-t flex flex-wrap items-center justify-end gap-2" style="border-color: var(--border-color);">
+        <button id="cancelProgramEditorBtn" type="button" class="btn-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Annuler</button>
+        <button id="saveProgramBtn" type="button" class="btn-accent px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer shadow-sm">
+          Enregistrer le programme
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE MICRO-TRANSITION ENTRE DEUX ÉTAPES DE PROGRAMME -->
+  <div id="programTransitionModal" class="drawer-backdrop fixed inset-0 z-[70] hidden flex items-center justify-center p-3 sm:p-5">
+    <div class="theme-card rounded-3xl w-full max-w-md p-5 sm:p-6 space-y-4 shadow-2xl text-center">
+      <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl badge-accent text-2xl mx-auto">✓</div>
+      <div class="space-y-1">
+        <div id="progTransCompletedText" class="text-xs font-semibold uppercase tracking-wider text-muted">Étape terminée</div>
+        <h2 id="progTransNextTitle" class="font-display text-xl sm:text-2xl font-bold">Prochaine étape</h2>
+        <p id="progTransNextMeta" class="text-xs sm:text-sm text-muted"></p>
+      </div>
+      <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+        <button id="progTransQuitBtn" type="button" class="btn-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Quitter</button>
+        <button id="progTransContinueBtn" type="button" class="btn-accent px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer shadow-sm">
+          ▶ Continuer
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE BILAN DE FIN DE PROGRAMME -->
+  <div id="programSummaryModal" class="drawer-backdrop fixed inset-0 z-[70] hidden flex items-center justify-center p-3 sm:p-5">
+    <div class="theme-card rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl">
+      <div class="p-5 border-b text-center space-y-1" style="border-color: var(--border-color);">
+        <div class="text-xs font-semibold uppercase tracking-wider text-muted">Séance terminée</div>
+        <h2 id="progSumTitle" class="font-display text-2xl font-bold">Bilan du programme</h2>
+      </div>
+      <div class="p-5 space-y-4 max-h-[65vh] overflow-y-auto">
+        <div class="grid grid-cols-3 gap-2.5 text-center">
+          <div class="theme-card-alt rounded-2xl p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Score global</div>
+            <div id="progSumGlobalScore" class="font-display text-xl sm:text-2xl font-bold mt-0.5">0 / 0</div>
+          </div>
+          <div class="theme-card-alt rounded-2xl p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Durée</div>
+            <div id="progSumDuration" class="font-display text-xl sm:text-2xl font-bold mt-0.5">0 min</div>
+          </div>
+          <div class="theme-card-alt rounded-2xl p-3">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Régularité</div>
+            <div id="progSumStreak" class="font-display text-xl sm:text-2xl font-bold mt-0.5">🔥 0 j</div>
+            <div id="progSumStreakSub" class="text-[10px] text-muted mt-0.5 leading-tight"></div>
+          </div>
+        </div>
+        <div class="space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted">Détail par étape</div>
+          <div id="progSumStepsList" class="space-y-1.5 text-xs sm:text-sm"></div>
+        </div>
+      </div>
+      <div class="p-4 border-t flex flex-wrap items-center justify-between gap-2" style="border-color: var(--border-color);">
+        <button id="progSumHomeBtn" type="button" class="btn-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
+          Retour à l'accueil
+        </button>
+        <button id="progSumRestartBtn" type="button" class="btn-accent px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer shadow-sm">
+          ↻ Refaire le programme
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE CATALOGUE VISUEL DU RÉPERTOIRE (SÉLECTION SUR PORTÉE) -->
+  <div id="repertoireModal" class="drawer-backdrop fixed inset-0 z-[70] hidden flex items-center justify-center p-2 sm:p-5">
+    <div class="theme-card rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="p-4 sm:p-5 border-b flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-color);">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="font-display text-xl sm:text-2xl font-bold">Catalogue des progressions (aperçu sur portée)</h2>
+            <span id="repModalCountBadge" class="badge-accent px-2.5 py-0.5 rounded-full text-xs font-semibold">0 / 0</span>
+          </div>
+          <p class="text-xs text-muted mt-0.5">
+            Cochez les progressions à inclure dans votre tirage (affichées en Do majeur / La mineur de référence, puis transposées dans la tonalité choisie).
+          </p>
+        </div>
+        <button id="closeRepModalBtn" type="button" class="btn-soft w-9 h-9 rounded-xl font-bold cursor-pointer shrink-0">✕</button>
+      </div>
+
+      <div class="p-3 sm:p-4 border-b space-y-2.5 theme-card-alt" style="border-color: var(--border-color);">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          <input id="repSearchInput" type="search" placeholder="Rechercher titre, compositeur, œuvre…" class="input-theme rounded-xl px-3 py-2 text-xs sm:text-sm" />
+          <select id="repModalComposer" aria-label="Filtrer par compositeur" class="input-theme rounded-xl px-2.5 py-2 text-xs sm:text-sm"></select>
+          <select id="repModalStyle" aria-label="Filtrer par style" class="input-theme rounded-xl px-2.5 py-2 text-xs sm:text-sm"></select>
+          <select id="repModalMode" aria-label="Filtrer par mode" class="input-theme rounded-xl px-2.5 py-2 text-xs sm:text-sm">
+            <option value="ALL">Tous les modes</option>
+            <option value="major">Majeur uniquement</option>
+            <option value="minor">Mineur uniquement</option>
+          </select>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="repSelectFilteredBtn" type="button" class="btn-soft px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer">Tout cocher (affichées)</button>
+            <button id="repDeselectFilteredBtn" type="button" class="btn-soft px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer">Tout décocher (affichées)</button>
+            <button id="repOnlySelectedToggle" type="button" class="btn-soft px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer">Afficher uniquement cochées</button>
+          </div>
+          <span id="repModalFilteredInfo" class="text-muted font-medium"></span>
+        </div>
+      </div>
+
+      <div id="repModalList" class="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3"></div>
+
+      <div class="p-3.5 sm:p-4 border-t flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-color);">
+        <span id="repModalFooterSummary" class="text-xs sm:text-sm text-muted font-medium"></span>
+        <div class="flex items-center gap-2">
+          <button id="repModalCancelBtn" type="button" class="btn-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">Fermer</button>
+          <button id="repModalApplyBtn" type="button" class="btn-accent px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer shadow-sm">
+            Valider la sélection et lancer
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODALE COMPTE UTILISATEUR (CONNEXION / INSCRIPTION / PROFIL) -->
+  <div id="authModal" class="drawer-backdrop fixed inset-0 z-[70] hidden flex items-center justify-center p-3 sm:p-5">
+    <div class="theme-card rounded-3xl w-full max-w-md overflow-hidden shadow-2xl">
+      <div class="p-4 sm:p-5 border-b flex items-center justify-between" style="border-color: var(--border-color);">
+        <h2 id="authModalTitle" class="font-display text-xl font-bold">Compte utilisateur</h2>
+        <button id="closeAuthModalBtn" type="button" class="btn-soft w-9 h-9 rounded-xl font-bold cursor-pointer">✕</button>
+      </div>
+
+      <div id="authGuestView" class="p-4 sm:p-5 space-y-4">
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl theme-card-alt">
+          <button id="authTabLogin" type="button" class="btn-accent py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer">
+            Se connecter
+          </button>
+          <button id="authTabRegister" type="button" class="btn-soft py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer">
+            Créer un compte
+          </button>
+        </div>
+
+        <form id="authForm" class="space-y-3.5" autocomplete="off">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">
+            Identifiant
+            <input id="authUsernameInput" type="text" minlength="3" maxlength="24" required placeholder="Ex. mozart_84" class="input-theme rounded-xl px-3 py-2.5 text-sm font-normal" />
+          </label>
+
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">
+            Mot de passe
+            <input id="authPasswordInput" type="password" minlength="6" maxlength="64" required placeholder="6 caractères minimum" class="input-theme rounded-xl px-3 py-2.5 text-sm font-normal" />
+          </label>
+
+          <label id="authPasswordConfirmWrap" class="hidden flex flex-col gap-1 text-xs font-semibold text-muted">
+            Confirmer le mot de passe
+            <input id="authPasswordConfirmInput" type="password" minlength="6" maxlength="64" placeholder="Retapez le mot de passe" class="input-theme rounded-xl px-3 py-2.5 text-sm font-normal" />
+          </label>
+
+          <div id="authNoRecoveryNotice" class="hidden theme-card-alt rounded-xl px-3 py-2 text-[11px] sm:text-xs text-muted leading-snug">
+            Aucune adresse e-mail n'est demandée. Conservez bien votre mot de passe : <strong>il ne pourra pas être récupéré en cas d'oubli</strong>.
+          </div>
+
+          <div id="authErrorBox" class="hidden rounded-xl px-3 py-2 text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"></div>
+
+          <button id="authSubmitBtn" type="submit" class="btn-accent w-full py-2.5 rounded-xl text-sm font-semibold cursor-pointer shadow-sm">
+            Se connecter
+          </button>
+        </form>
+      </div>
+
+      <div id="authProfileView" class="hidden p-4 sm:p-5 space-y-4">
+        <div class="theme-card-alt rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <div id="authProfileUsername" class="font-display text-lg font-bold truncate">—</div>
+            <div id="authProfileCreatedAt" class="text-xs text-muted">Compte actif</div>
+          </div>
+          <span class="badge-accent px-2.5 py-1 rounded-full text-xs font-semibold shrink-0">Connecté</span>
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-xs font-semibold uppercase tracking-wider text-muted">Mes scores enregistrés</div>
+          <div id="authProfileScoresGrid" class="grid grid-cols-1 gap-1.5 text-xs"></div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style="border-color: var(--border-color);">
+          <button id="authResetScoresBtn" type="button" class="btn-soft px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer">
+            Réinitialiser mes scores
+          </button>
+          <button id="authLogoutBtn" type="button" class="btn-accent px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
+            Se déconnecter
+          </button>
+        </div>
+
+        <div class="pt-2 border-t flex items-center justify-between gap-2" style="border-color: var(--border-color);">
+          <span class="text-[11px] text-muted">Action irréversible</span>
+          <button id="authDeleteAccountBtn" type="button" class="btn-soft px-3 py-1.5 rounded-xl text-[11px] font-semibold text-rose-600 dark:text-rose-400 cursor-pointer">
+            Supprimer mon compte
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chargement ordonné des modules applicatifs -->
+  <script src="js/theory.js"></script>
+  <script src="js/repertoire.js"></script>
+  <script src="js/lyrics.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/dsp.js"></script>
+  <script src="js/staff.js"></script>
+  <script src="js/exercises.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
