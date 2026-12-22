@@ -783,11 +783,30 @@ function generateSightSingingExercise() {
   const internalStep = Math.max(1, Math.min(4, Number(document.getElementById("sightInternalSelect").value) || 1));
   const rhythmMode = document.getElementById("sightRhythmModeSelect").value === "imposed" ? "imposed" : "free";
 
-  const pool = buildScaleMidiPool(activeKeyObj, clefDef.minM, clefDef.maxM, allowChrom);
+  const minSel = document.getElementById("sightMinNoteSelect");
+  const maxSel = document.getElementById("sightMaxNoteSelect");
+  const rawMin = minSel ? minSel.value : "auto";
+  const rawMax = maxSel ? maxSel.value : "auto";
+  let minM = rawMin !== "auto" && Number.isFinite(Number(rawMin)) ? Number(rawMin) : clefDef.minM;
+  let maxM = rawMax !== "auto" && Number.isFinite(Number(rawMax)) ? Number(rawMax) : clefDef.maxM;
+  if (minM > maxM) [minM, maxM] = [maxM, minM];
+
+  let pool = buildScaleMidiPool(activeKeyObj, minM, maxM, allowChrom);
+  if (!pool.length) pool = buildScaleMidiPool(activeKeyObj, minM, maxM, true);
+  if (!pool.length) pool = [minM];
+
   const tonicCands = activeKeyObj.mode === "atonal"
     ? pool
     : pool.filter(m => ((m % 12) + 12) % 12 === activeKeyObj.tonicPc);
   const startPool = tonicCands.length ? tonicCands : pool;
+
+  const pickNextNote = cur => {
+    const stepCands = pool.filter(m => allowedSteps.includes(Math.abs(m - cur)));
+    if (stepCands.length) return stepCands[Math.floor(Math.random() * stepCands.length)];
+    const nonRepeat = pool.filter(m => m !== cur);
+    const fallback = nonRepeat.length ? nonRepeat : pool;
+    return fallback[Math.floor(Math.random() * fallback.length)];
+  };
 
   const customRaw = (document.getElementById("sightCustomLyricsInput").value || "").trim();
   const buildLyricsForCount = n => {
@@ -822,9 +841,7 @@ function generateSightSingingExercise() {
         ev.isSung = false;
       } else {
         if (noteIdx > 0) {
-          const cands = pool.filter(m => allowedSteps.includes(Math.abs(m - cur)));
-          const valid = cands.length ? cands : pool;
-          cur = valid[Math.floor(Math.random() * valid.length)];
+          cur = pickNextNote(cur);
         }
         ev.midi = cur;
         ev.lyric = lyrics[noteIdx] || "";
@@ -856,9 +873,7 @@ function generateSightSingingExercise() {
   let cur = startPool[Math.floor(Math.random() * startPool.length)];
   const notes = [cur];
   for (let i = 1; i < len; i++) {
-    const cands = pool.filter(m => allowedSteps.includes(Math.abs(m - cur)));
-    const valid = cands.length ? cands : pool;
-    cur = valid[Math.floor(Math.random() * valid.length)];
+    cur = pickNextNote(cur);
     notes.push(cur);
   }
   const lyrics = buildLyricsForCount(len);
@@ -1924,7 +1939,9 @@ async function captureSightSingingRhythmic(isAuto) {
   }
 
   setListenState("listen", "Chantez en rythme !");
-  const LATENCY_COMP_SEC = 0.055;
+  const DEFAULT_LATENCY_SEC = 0.055;
+  const minLagSec = -0.030;
+  const maxLagSec = Math.min(0.200, beatSec * 0.35);
   const capturedSamples = [];
   let lastRenderedIdx = -1;
   let lastBeatShown = -1;
@@ -1936,29 +1953,26 @@ async function captureSightSingingRhythmic(isAuto) {
     return Math.min(0.24, graceSec / beatSec);
   };
 
-  const evaluateEvent = idx => {
-    const ev = sightTask.events[idx];
-    if (!ev || ev.evalState !== "pending") return;
+  // Fonction pure d'évaluation d'un événement pour un décalage de latence global donné (lagSec)
+  const computeEventState = (ev, lagSec) => {
+    if (!ev) return "pending";
 
     if (ev.isRest) {
       const rStart = ev.startPulse + ev.durationPulses * 0.18;
       const rEnd = ev.startPulse + ev.durationPulses * 0.85;
       let frames = 0, voiced = 0;
       for (const s of capturedSamples) {
-        if (s.pulse >= rStart && s.pulse <= rEnd) {
+        const p = (s.rawSec - lagSec) / beatSec;
+        if (p >= rStart && p <= rEnd) {
           frames += 1;
           if (s.voiced) voiced += 1;
         }
       }
       const voicedRatio = frames > 0 ? voiced / frames : 0;
-      ev.evalState = voicedRatio <= 0.35 ? "ok" : "rhythm_err";
-      return;
+      return voicedRatio <= 0.35 ? "ok" : "rhythm_err";
     }
 
-    if (!ev.isSung) {
-      ev.evalState = "ok";
-      return;
-    }
+    if (!ev.isSung) return "ok";
 
     const isVeryShort = ev.durationPulses <= 0.35;
     const isShort = ev.durationPulses <= 0.65;
@@ -1969,7 +1983,8 @@ async function captureSightSingingRhythmic(isAuto) {
 
     let frames = 0, voiced = 0, pitchOk = 0;
     for (const s of capturedSamples) {
-      if (s.pulse >= winStart && s.pulse <= winEnd) {
+      const p = (s.rawSec - lagSec) / beatSec;
+      if (p >= winStart && p <= winEnd) {
         frames += 1;
         if (s.voiced) {
           voiced += 1;
@@ -1981,30 +1996,34 @@ async function captureSightSingingRhythmic(isAuto) {
     if (isVeryShort) {
       const hasVoice = voiced >= 1;
       const pitchGood = pitchOk >= 1;
-      if (!hasVoice) ev.evalState = "rhythm_err";
-      else if (pitchGood) ev.evalState = "ok";
-      else ev.evalState = "pitch_warn";
+      if (!hasVoice) return "rhythm_err";
+      return pitchGood ? "ok" : "pitch_warn";
     } else if (isShort) {
+      // Sur les croches, évite que les notes voisines dans la marge grace ne fassent chuter le ratio
       const hasVoice = voiced >= 2 || (frames > 0 && voiced / frames >= 0.16);
-      const pitchGood = pitchOk >= 2 && (pitchOk / Math.max(1, voiced) >= 0.24);
-      if (!hasVoice) ev.evalState = "rhythm_err";
-      else if (pitchGood) ev.evalState = "ok";
-      else ev.evalState = "pitch_warn";
+      const pitchGood = pitchOk >= 2;
+      if (!hasVoice) return "rhythm_err";
+      return pitchGood ? "ok" : "pitch_warn";
     } else {
       const voicedRatio = frames > 0 ? voiced / frames : 0;
       const pitchRatio = voiced > 0 ? pitchOk / voiced : 0;
-      if (voicedRatio < 0.22) ev.evalState = "rhythm_err";
-      else if (pitchRatio >= 0.35) ev.evalState = "ok";
-      else ev.evalState = "pitch_warn";
+      if (voicedRatio < 0.22) return "rhythm_err";
+      return pitchRatio >= 0.35 ? "ok" : "pitch_warn";
     }
   };
 
-  while (audioCtx.currentTime < pieceEnd + LATENCY_COMP_SEC + 0.16) {
-    if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+  while (audioCtx.currentTime < pieceEnd + maxLagSec + 0.12) {
+    if (abortCaptureFlag || isPlaybackLocked) {
+      if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
+      isCapturingLoop = false;
+      syncExerciseButtons();
+      return;
+    }
 
     const nowSec = audioCtx.currentTime;
-    const elapsedPulses = (nowSec - pieceStart) / beatSec;
-    const evalPulses = (nowSec - pieceStart - LATENCY_COMP_SEC) / beatSec;
+    const rawSec = nowSec - pieceStart;
+    const elapsedPulses = rawSec / beatSec;
+    const evalPulses = (rawSec - DEFAULT_LATENCY_SEC) / beatSec;
 
     const curBeatInt = Math.floor(Math.max(0, elapsedPulses));
     if (curBeatInt !== lastBeatShown && elapsedPulses < sightTask.totalPulses) {
@@ -2016,7 +2035,7 @@ async function captureSightSingingRhythmic(isAuto) {
 
     const v = detectVocalPitch({ minCorr: 0.50, rmsFactor: 0.45 });
     capturedSamples.push({
-      pulse: evalPulses,
+      rawSec,
       voiced: Boolean(v),
       pc: v ? v.pc : -1,
       cents: v ? v.cents : 999
@@ -2038,28 +2057,59 @@ async function captureSightSingingRhythmic(isAuto) {
       }
     }
 
-    let evalUpdated = false;
-    for (let k = 0; k < sightTask.events.length; k++) {
-      const ev = sightTask.events[k];
-      if (ev.evalState === "pending" && evalPulses >= ev.startPulse + ev.durationPulses + getGracePulses(ev)) {
-        evaluateEvent(k);
-        evalUpdated = true;
-      }
-    }
-
+    // Piste 4 : déplace uniquement un curseur léger sur le SVG déjà gravé (zéro reconstruction pendant le chant)
     const visIdx = sightTask.events.findIndex(ev => elapsedPulses >= ev.startPulse && elapsedPulses < ev.startPulse + ev.durationPulses);
-    if ((visIdx !== lastRenderedIdx && visIdx >= 0) || evalUpdated) {
-      if (visIdx >= 0) {
-        lastRenderedIdx = visIdx;
-        sightTask.activeEventIdx = visIdx;
+    if (visIdx !== lastRenderedIdx && visIdx >= 0) {
+      lastRenderedIdx = visIdx;
+      sightTask.activeEventIdx = visIdx;
+      if (typeof updateMainStaffLiveCursor === "function") {
+        updateMainStaffLiveCursor(visIdx);
       }
-      renderMainStaff();
     }
 
     await new Promise(r => setTimeout(r, 16));
   }
 
-  for (let k = 0; k < sightTask.events.length; k++) evaluateEvent(k);
+  if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
+
+  // Piste 2 : recalage global automatique de la latence matérielle sur toute la phrase
+  let bestLagSec = DEFAULT_LATENCY_SEC;
+  let bestLagScore = -Infinity;
+  let bestStates = null;
+
+  for (let candLag = minLagSec; candLag <= maxLagSec + 1e-6; candLag += 0.015) {
+    let score = 0;
+    const states = new Array(sightTask.events.length);
+    for (let k = 0; k < sightTask.events.length; k++) {
+      const ev = sightTask.events[k];
+      const st = computeEventState(ev, candLag);
+      states[k] = st;
+      if (ev.isRest) {
+        if (st === "ok") score += 1.8;
+      } else if (ev.isSung) {
+        if (st === "ok") score += 3.0;
+        else if (st === "pitch_warn") score += 1.0;
+      }
+    }
+    // Légère préférence pour la latence nominale en cas d'égalité stricte
+    score -= Math.abs(candLag - DEFAULT_LATENCY_SEC) * 0.4;
+    if (score > bestLagScore) {
+      bestLagScore = score;
+      bestLagSec = candLag;
+      bestStates = states;
+    }
+  }
+
+  if (bestStates) {
+    for (let k = 0; k < sightTask.events.length; k++) {
+      sightTask.events[k].evalState = bestStates[k];
+    }
+  }
+  const lastCapEl = document.getElementById("lastCaptureText");
+  if (lastCapEl) {
+    const lagMs = Math.round(bestLagSec * 1000);
+    lastCapEl.textContent = `Déchiffrage rythmique · recalage latence : ${lagMs >= 0 ? "+" : ""}${lagMs} ms`;
+  }
   sightTask.activeEventIdx = -1;
 
   const sungEvents = sightTask.events.filter(ev => !ev.isRest && ev.isSung);

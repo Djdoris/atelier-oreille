@@ -5,7 +5,9 @@
 /**
  * Analyseur polyphonique amélioré pour piano acoustique :
  * - Plage étendue 55 Hz – 2650 Hz (La1 = MIDI 33 à Mi6 = MIDI 88, au-dessus du 50 Hz secteur)
- * - Extraction des pics locaux FFT (±45 cents) + récupération des secondes serrées
+ * - Extraction des pics locaux FFT (±45 cents)
+ * - Récupération des secondes serrées uniquement dans le médium/aigu (résolution FFT suffisante)
+ * - Filtre anti-fuite spectrale dans le grave (évite les fausses secondes mineures sur la basse)
  * - Atténuation harmonique plafonnée en amplitude (évite d'effacer une vraie voix intérieure)
  * - Détection de basse avec support harmonique (2f0/3f0) et fondamentale obligatoire
  */
@@ -50,12 +52,15 @@ function analyzeChordFromPowerSpectrum() {
     }
   }
 
-  // Passe 2 : récupération des notes serrées (ex. secondes) qui forment une épaule spectrale
-  // sans être un maximum strict sur 3 bins, avec proéminence locale obligatoire.
+  // Passe 2 : récupération des secondes serrées UNIQUEMENT dans le médium/aigu (m >= 58)
+  // où l'écart d'un demi-ton dépasse 2,2 bins FFT (évite de lire la jupe d'une basse grave).
   const a4 = typeof getA4Freq === "function" ? getA4Freq() : 440;
-  for (let m = 33; m <= 88; m++) {
+  const semiRatio = Math.pow(2, 1 / 12) - 1;
+  for (let m = 58; m <= 88; m++) {
     if (isStrictPeak[m]) continue;
     const fTarget = a4 * Math.pow(2, (m - 69) / 12);
+    if (fTarget * semiRatio < 2.2 * binHz) continue;
+
     const kCenter = Math.round(fTarget / binHz);
     if (kCenter <= minBin + 2 || kCenter >= maxBin - 2) continue;
 
@@ -64,23 +69,27 @@ function analyzeChordFromPowerSpectrum() {
     for (let k = kCenter - 1; k <= kCenter + 1; k++) {
       const freqK = k * binHz;
       const cents = Math.abs((freqToMidiFloat(freqK) - m) * 100);
-      if (cents <= 35 && bins[k] > bestDb) {
+      if (cents <= 32 && bins[k] > bestDb) {
         bestDb = bins[k];
         bestK = k;
       }
     }
-    if (bestDb < gateDb + 2.5) continue;
+    if (bestDb < gateDb + 3.5) continue;
+
+    // Écarte une simple pente d'un bin voisin nettement plus fort (> 6 dB)
+    const maxAdjDb = Math.max(bins[bestK - 1], bins[bestK + 1]);
+    if (maxAdjDb - bestDb > 6.0) continue;
 
     let localMin = Infinity;
     for (let j = Math.max(minBin, bestK - 3); j <= Math.min(maxBin, bestK + 3); j++) {
       if (bins[j] < localMin) localMin = bins[j];
     }
-    if (bestDb - localMin >= 5.0) {
-      midiPower[m] = Math.pow(10, bestDb / 10) * 0.85;
+    if (bestDb - localMin >= 6.0) {
+      midiPower[m] = Math.pow(10, bestDb / 10) * 0.80;
     }
   }
 
-  // Conversion en amplitude pour une atténuation harmonique stable (ne détruit pas les voix intérieures)
+  // Conversion en amplitude
   const midiAmp = new Float64Array(97);
   let maxRawAmp = 0;
   for (let m = 33; m <= 88; m++) {
@@ -91,6 +100,32 @@ function analyzeChordFromPowerSpectrum() {
   }
   if (maxRawAmp <= 0) return empty;
 
+  // Filtre anti-fuite spectrale dans le grave (m <= 55) :
+  // Si un demi-ton adjacent à une basse plus forte n'a pas son propre 2e harmonique (m+12)
+  // bien défini (là où la résolution FFT est doublée), c'est un lobe spectral de la basse.
+  const ampBeforeLeakFilter = Float64Array.from(midiAmp);
+  for (let m = 33; m <= 55; m++) {
+    const a = ampBeforeLeakFilter[m];
+    if (a <= 0) continue;
+    const leftA = m > 33 ? ampBeforeLeakFilter[m - 1] : 0;
+    const rightA = m < 88 ? ampBeforeLeakFilter[m + 1] : 0;
+    const strongNeighbor = leftA >= rightA ? m - 1 : m + 1;
+    const neighborA = Math.max(leftA, rightA);
+
+    if (neighborA > a) {
+      const ownOct = ampBeforeLeakFilter[m + 12];
+      const neighborOct = ampBeforeLeakFilter[strongNeighbor + 12];
+      const hasOwnOctaveSupport =
+        isStrictPeak[m + 12] &&
+        ownOct >= maxRawAmp * 0.10 &&
+        ownOct >= neighborOct * 0.35;
+      if (!hasOwnOctaveSupport) {
+        midiAmp[m] = 0;
+      }
+    }
+  }
+
+  // Atténuation harmonique plafonnée en amplitude (ne détruit pas les voix intérieures)
   const cleanedAmp = Float64Array.from(midiAmp);
   const harmRules = [
     { semi: 12, coef: 0.24 }, // Octave (2f0)
@@ -174,38 +209,55 @@ function analyzeChordFromPowerSpectrum() {
   return { chroma, bassMidi, dominantMidi, activeNotes };
 }
 
+// Buffer temporel réutilisé pour lire la fin de analyserNode (évite le retard de fftSize = 16384 et les allocations GC)
+let _vocalTdBuf = null;
+
 /**
  * Détecteur vocal par autocorrélation avec interpolation parabolique (80 Hz – 1050 Hz).
- * Accepte des options facultatives (minCorr, rmsFactor) pour assouplir l'analyse sur les rythmes rapides.
+ * Lit uniquement la fin du buffer temporel (les ~28 ms les plus récentes) afin d'éliminer
+ * le retard lié au grand fftSize (16384) utilisé pour la reconnaissance d'accords au piano.
  */
 function detectVocalPitch(options = {}) {
   if (!analyserNode || !audioCtx) return null;
   const minCorr = typeof options.minCorr === "number" ? options.minCorr : 0.62;
   const rmsFactor = typeof options.rmsFactor === "number" ? options.rmsFactor : 0.55;
 
-  const td = new Float32Array(2048);
-  analyserNode.getFloatTimeDomainData(td);
-  const rms = computeRms(td);
-  const thresh = Math.max(0.006, (Number(document.getElementById("threshRange").value) || 0.03) * rmsFactor);
-  if (rms < thresh) return null;
+  const fftSize = analyserNode.fftSize;
+  if (!_vocalTdBuf || _vocalTdBuf.length !== fftSize) {
+    _vocalTdBuf = new Float32Array(fftSize);
+  }
+  analyserNode.getFloatTimeDomainData(_vocalTdBuf);
 
   const sr = audioCtx.sampleRate;
   const minLag = Math.floor(sr / 1050);
-  const maxLag = Math.min(1024, Math.ceil(sr / 80));
+  const maxLag = Math.ceil(sr / 80);
+  const corrWin = Math.min(768, Math.max(512, Math.round(sr * 0.016))); // ~16 ms
+  const winLen = Math.min(fftSize, corrWin + maxLag + 2);
+  const effMaxLag = Math.min(maxLag, winLen - corrWin - 1);
+  if (effMaxLag <= minLag + 1) return null;
+
+  // Vue sans copie sur les échantillons les plus récents
+  const recent = _vocalTdBuf.subarray(fftSize - winLen);
+  const rms = computeRms(recent);
+  const thresh = Math.max(0.006, (Number(document.getElementById("threshRange").value) || 0.03) * rmsFactor);
+  if (rms < thresh) return null;
 
   let bestLag = -1;
   let bestCorr = 0;
   let norm0 = 0;
-  for (let i = 0; i < 1024; i++) norm0 += td[i] * td[i];
+  for (let i = 0; i < corrWin; i++) {
+    const a = recent[i];
+    norm0 += a * a;
+  }
   if (norm0 < 1e-7) return null;
 
-  const corrs = new Float32Array(maxLag + 2);
-  for (let lag = minLag; lag <= maxLag; lag++) {
+  const corrs = new Float32Array(effMaxLag + 2);
+  for (let lag = minLag; lag <= effMaxLag; lag++) {
     let sum = 0;
     let normLag = 0;
-    for (let i = 0; i < 1024; i++) {
-      const a = td[i];
-      const b = td[i + lag];
+    for (let i = 0; i < corrWin; i++) {
+      const a = recent[i];
+      const b = recent[i + lag];
       sum += a * b;
       normLag += b * b;
     }
@@ -218,7 +270,7 @@ function detectVocalPitch(options = {}) {
     }
   }
 
-  if (bestCorr < minCorr || bestLag <= minLag || bestLag >= maxLag) return null;
+  if (bestCorr < minCorr || bestLag <= minLag || bestLag >= effMaxLag) return null;
 
   const y0 = corrs[bestLag - 1];
   const y1 = corrs[bestLag];

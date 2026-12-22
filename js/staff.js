@@ -521,6 +521,7 @@ function getProportionalAdvance(durationBeats, showLyrics, lyric) {
 
 function renderStaffIntoSvg(svg, options) {
   svg.innerHTML = "";
+  svg._colBoxes = [];
   const {
     columns = [],
     singleClef = null,
@@ -832,6 +833,12 @@ function renderStaffIntoSvg(svg, options) {
       const { item, xCenter, slotW } = entry;
       const { col, globalIdx, placedMeta, stemDownMap } = item;
 
+      const hlW = useProportionalLayout ? Math.min(44, Math.max(30, slotW * 0.72)) : slotW * 0.88;
+      const hlX = xCenter - hlW / 2;
+      const hlY = yOffset + 12;
+      const hlH = isGrand ? 245 : (showLyrics ? 158 : 124);
+      svg._colBoxes[globalIdx] = { x: hlX, y: hlY, width: hlW, height: hlH };
+
       if (col.highlight) {
         const fillCol = col.highlight === "active"
           ? "rgba(180, 83, 9, 0.13)"
@@ -842,12 +849,11 @@ function renderStaffIntoSvg(svg, options) {
           : col.highlight === "err"
           ? "rgba(225, 29, 72, 0.16)"
           : "rgba(180, 83, 9, 0.10)";
-        const hlW = useProportionalLayout ? Math.min(44, Math.max(30, slotW * 0.72)) : slotW * 0.88;
         svg.appendChild(createSvgEl("rect", {
-          x: xCenter - hlW / 2,
-          y: yOffset + 12,
+          x: hlX,
+          y: hlY,
           width: hlW,
-          height: isGrand ? 245 : (showLyrics ? 158 : 124),
+          height: hlH,
           rx: "10",
           fill: fillCol
         }));
@@ -1453,4 +1459,34 @@ function renderMainStaff() {
   }
 
   renderStaffIntoSvg(svg, { columns, singleClef, showLyrics, keySigFifths, keyObj: activeKeyObj, timeSignature, trackCourtesyAccidentals, onColumnClick: onColClick });
+}
+
+/**
+ * Déplace un curseur léger (<rect>) en arrière-plan de la partition déjà gravée
+ * sans reconstruire le SVG (évite les gels de trame sur iPad en rythme imposé).
+ */
+function updateMainStaffLiveCursor(activeIdx) {
+  const svg = document.getElementById("mainStaffSvg");
+  if (!svg || !Array.isArray(svg._colBoxes)) return;
+  let cursor = svg.querySelector("#mainStaffLiveCursor");
+  const box = activeIdx >= 0 ? svg._colBoxes[activeIdx] : null;
+
+  if (!box) {
+    if (cursor) cursor.setAttribute("visibility", "hidden");
+    return;
+  }
+  if (!cursor) {
+    cursor = createSvgEl("rect", {
+      id: "mainStaffLiveCursor",
+      rx: "10",
+      fill: "rgba(180, 83, 9, 0.16)",
+      "pointer-events": "none"
+    });
+    svg.insertBefore(cursor, svg.firstChild);
+  }
+  cursor.setAttribute("x", String(box.x));
+  cursor.setAttribute("y", String(box.y));
+  cursor.setAttribute("width", String(box.width));
+  cursor.setAttribute("height", String(box.height));
+  cursor.setAttribute("visibility", "visible");
 }

@@ -233,6 +233,8 @@ function collectCurrentPrefs() {
     autoListen: document.getElementById("autoListenToggle").checked,
     sightClef: document.getElementById("sightClefSelect").value,
     sightInternal: document.getElementById("sightInternalSelect").value,
+    sightMinNote: document.getElementById("sightMinNoteSelect").value,
+    sightMaxNote: document.getElementById("sightMaxNoteSelect").value,
     sightRhythmMode: document.getElementById("sightRhythmModeSelect").value,
     sightMeter: document.getElementById("sightMeterSelect").value,
     sightBpm: document.getElementById("sightBpmRange").value,
@@ -264,6 +266,8 @@ function applyPrefsObject(p) {
     if (typeof p.autoListen === "boolean") document.getElementById("autoListenToggle").checked = p.autoListen;
     if (p.sightClef) document.getElementById("sightClefSelect").value = p.sightClef;
     if (p.sightInternal) document.getElementById("sightInternalSelect").value = p.sightInternal;
+    if (p.sightMinNote !== undefined) document.getElementById("sightMinNoteSelect").value = p.sightMinNote;
+    if (p.sightMaxNote !== undefined) document.getElementById("sightMaxNoteSelect").value = p.sightMaxNote;
     if (p.sightRhythmMode) {
       document.getElementById("sightRhythmModeSelect").value = p.sightRhythmMode;
       syncSightRhythmUI(p.sightRhythmMode);
@@ -922,6 +926,8 @@ function captureExerciseSettings(exType) {
       clef: document.getElementById("sightClefSelect").value,
       internal: document.getElementById("sightInternalSelect").value,
       chromatic: document.getElementById("sightChromaticSelect").value,
+      minNote: document.getElementById("sightMinNoteSelect").value,
+      maxNote: document.getElementById("sightMaxNoteSelect").value,
       steps: getCheckedValues(".sight-step-cb"),
       withLyrics: document.getElementById("sightWithLyricsToggle").checked,
       customLyrics: document.getElementById("sightCustomLyricsInput").value || ""
@@ -1021,6 +1027,8 @@ function applyExerciseSettings(exType, s) {
       if (s.clef) document.getElementById("sightClefSelect").value = s.clef;
       if (s.internal) document.getElementById("sightInternalSelect").value = s.internal;
       if (s.chromatic) document.getElementById("sightChromaticSelect").value = s.chromatic;
+      if (s.minNote !== undefined) document.getElementById("sightMinNoteSelect").value = s.minNote;
+      if (s.maxNote !== undefined) document.getElementById("sightMaxNoteSelect").value = s.maxNote;
       setCheckedValues(".sight-step-cb", s.steps);
       if (typeof s.withLyrics === "boolean") {
         sightWithLyrics = s.withLyrics;
@@ -1093,6 +1101,11 @@ function summarizeStepSettings(step) {
     const clefMap = { treble: "Sol", ut1: "Ut1", ut2: "Ut2", ut3: "Ut3", ut4: "Ut4", bass3: "Fa3", bass: "Fa4", random: "7 clés" };
     parts.push(`Clé ${clefMap[s.clef] || "Sol"}`);
     parts.push(`${s.length || 8} notes`);
+    const hasMin = s.minNote && s.minNote !== "auto" && Number.isFinite(Number(s.minNote));
+    const hasMax = s.maxNote && s.maxNote !== "auto" && Number.isFinite(Number(s.maxNote));
+    if (hasMin && hasMax) parts.push(`${midiToName(Number(s.minNote))}–${midiToName(Number(s.maxNote))}`);
+    else if (hasMin) parts.push(`≥ ${midiToName(Number(s.minNote))}`);
+    else if (hasMax) parts.push(`≤ ${midiToName(Number(s.maxNote))}`);
     if (s.rhythmMode === "imposed") parts.push(`${s.meter || "4/4"} · ${s.bpm || 72} BPM`);
     else parts.push("Rythme libre");
     if (s.withLyrics) parts.push("Paroles");
@@ -2337,6 +2350,19 @@ function updateAudioSlidersUI() {
 }
 
 function buildCheckboxGrids() {
+  // Remplit les bornes de tessiture du déchiffrage chanté (MIDI 36 à 84, cohérent avec midiToName)
+  ["sightMinNoteSelect", "sightMaxNoteSelect"].forEach(id => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    sel.innerHTML = `<option value="auto" selected>Auto (clé)</option>`;
+    for (let m = 36; m <= 84; m++) {
+      const opt = document.createElement("option");
+      opt.value = String(m);
+      opt.textContent = midiToName(m);
+      sel.appendChild(opt);
+    }
+  });
+
   [
     { id: "singleQualityGrid", cls: "single-qual-cb" },
     { id: "progQualityGrid", cls: "prog-qual-cb" },
@@ -2679,6 +2705,22 @@ function wireEvents() {
   document.getElementById("sightMetronomeClickToggle").addEventListener("change", savePrefs);
   document.getElementById("sightClefSelect").addEventListener("change", savePrefs);
   document.getElementById("sightInternalSelect").addEventListener("change", savePrefs);
+  const sightMinSel = document.getElementById("sightMinNoteSelect");
+  const sightMaxSel = document.getElementById("sightMaxNoteSelect");
+  if (sightMinSel && sightMaxSel) {
+    sightMinSel.addEventListener("change", () => {
+      if (sightMinSel.value !== "auto" && sightMaxSel.value !== "auto" && Number(sightMinSel.value) > Number(sightMaxSel.value)) {
+        sightMaxSel.value = sightMinSel.value;
+      }
+      savePrefs();
+    });
+    sightMaxSel.addEventListener("change", () => {
+      if (sightMinSel.value !== "auto" && sightMaxSel.value !== "auto" && Number(sightMaxSel.value) < Number(sightMinSel.value)) {
+        sightMinSel.value = sightMaxSel.value;
+      }
+      savePrefs();
+    });
+  }
 
   document.getElementById("arpDisplaySelect").addEventListener("change", () => {
     savePrefs();
@@ -2896,6 +2938,11 @@ function init() {
     renderHomePrograms();
     updateExerciseHeader();
   });
+
+  // Enregistre le Service Worker pour le mode hors-ligne (HTTPS / localhost uniquement)
+  if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
 }
 
 window.addEventListener("load", init);
