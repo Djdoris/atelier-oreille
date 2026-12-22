@@ -27,22 +27,74 @@ const SMUFL = {
   rest16th: "\uE4E7"
 };
 
+let bravuraInitPromise = null;
+
+function markBravuraReady() {
+  if (bravuraReady) return;
+  bravuraReady = true;
+  if (typeof currentView !== "undefined" && currentView !== "home" && typeof renderMainStaff === "function") {
+    renderMainStaff();
+  }
+}
+
 /**
- * Charge la police musicale Bravura (SMuFL) de manière asynchrone et re-rend
- * automatiquement la partition dès qu'elle est disponible.
+ * Charge la police musicale Bravura (SMuFL) de manière fiable sur Safari iPadOS :
+ * 1) cible explicitement un glyphe SMuFL ("\uE050") pour éviter les faux négatifs WebKit ;
+ * 2) bascule sur l'API FontFace si le @font-face CSS n'a pas encore déclenché le chargement.
  */
 function initBravuraFont() {
-  if (typeof document === "undefined" || !document.fonts || typeof document.fonts.load !== "function") return;
-  document.fonts.load('40px "Bravura"').then(loaded => {
-    if (loaded && loaded.length > 0 && document.fonts.check('40px "Bravura"')) {
-      bravuraReady = true;
-      if (typeof currentView !== "undefined" && currentView !== "home" && typeof renderMainStaff === "function") {
-        renderMainStaff();
+  if (bravuraReady || typeof document === "undefined" || !document.fonts) return;
+  if (bravuraInitPromise) return bravuraInitPromise;
+
+  bravuraInitPromise = (async () => {
+    try {
+      if (document.fonts.ready) {
+        await document.fonts.ready;
+      }
+      if (typeof document.fonts.load === "function") {
+        const loaded = await document.fonts.load('40px "Bravura"', SMUFL.gClef);
+        if (
+          (loaded && loaded.some(f => f.status === "loaded")) ||
+          (typeof document.fonts.check === "function" && document.fonts.check('40px "Bravura"', SMUFL.gClef))
+        ) {
+          markBravuraReady();
+          return;
+        }
+      }
+    } catch (_) {}
+
+    // Secours direct via FontFace API (fiable sur iPadOS Safari pour les glyphes SMuFL)
+    if (typeof FontFace !== "undefined") {
+      const sources = [
+        { url: "fonts/Bravura.woff2", format: "woff2" },
+        { url: "https://cdn.jsdelivr.net/gh/steinbergmedia/bravura@master/redist/woff/Bravura.woff2", format: "woff2" },
+        { url: "https://cdn.jsdelivr.net/gh/steinbergmedia/bravura@master/redist/woff/Bravura.woff", format: "woff" }
+      ];
+      for (const src of sources) {
+        try {
+          const face = new FontFace("Bravura", `url("${src.url}") format("${src.format}")`);
+          const loadedFace = await face.load();
+          document.fonts.add(loadedFace);
+          markBravuraReady();
+          return;
+        } catch (_) {
+          // Passe automatiquement à la source suivante
+        }
       }
     }
-  }).catch(() => {});
+
+    bravuraInitPromise = null;
+  })();
+
+  return bravuraInitPromise;
 }
+
 initBravuraFont();
+if (typeof window !== "undefined") {
+  window.addEventListener("load", () => {
+    if (!bravuraReady) initBravuraFont();
+  });
+}
 
 function createSvgEl(tag, attrs = {}) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", tag);

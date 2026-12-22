@@ -1,5 +1,5 @@
 /* =========================================================================
-   MODULE AUDIO : ÉTAT GLOBAL, UTILITAIRES, PIANO ACOUSTIQUE & MICROPHONE
+   MODULE AUDIO : ÉTAT GLOBAL, PIANO & CORDES ÉCHANTILLONNÉS + MICROPHONE
    ========================================================================= */
 let currentView = "home";
 let activeKeyObj = ALL_KEYS[0];
@@ -35,37 +35,73 @@ let masterGainNode = null;
 let compressorNode = null;
 let hammerNoiseBuffer = null;
 
-/* --- Banque d'échantillons Salamander Grand Piano (Yamaha C5, tous les 3 demi-tons) --- */
-const PIANO_SAMPLE_LOCAL_URL = "samples/";
-const PIANO_SAMPLE_CDN_URL = "https://tonejs.github.io/audio/salamander/";
-const PIANO_SAMPLE_MAP = [
-  // Registre médium chargé en priorité pour une disponibilité quasi instantanée
-  { midi: 60, file: "C4.mp3"  },
-  { midi: 63, file: "Ds4.mp3" },
-  { midi: 66, file: "Fs4.mp3" },
-  { midi: 69, file: "A4.mp3"  },
-  { midi: 57, file: "A3.mp3"  },
-  { midi: 54, file: "Fs3.mp3" },
-  { midi: 51, file: "Ds3.mp3" },
-  { midi: 48, file: "C3.mp3"  },
-  { midi: 72, file: "C5.mp3"  },
-  { midi: 75, file: "Ds5.mp3" },
-  { midi: 78, file: "Fs5.mp3" },
-  { midi: 81, file: "A5.mp3"  },
-  // Registre grave & aigu chargés ensuite
-  { midi: 45, file: "A2.mp3"  },
-  { midi: 42, file: "Fs2.mp3" },
-  { midi: 39, file: "Ds2.mp3" },
-  { midi: 36, file: "C2.mp3"  },
-  { midi: 33, file: "A1.mp3"  },
-  { midi: 84, file: "C6.mp3"  },
-  { midi: 87, file: "Ds6.mp3" },
-  { midi: 90, file: "Fs6.mp3" },
-  { midi: 93, file: "A6.mp3"  },
-  { midi: 96, file: "C7.mp3"  }
-];
-const pianoSampleBuffers = new Map();
-let pianoSamplesLoadingStarted = false;
+/* --- Banques d'échantillons réels (22 notes par instrument, tous les 3 demi-tons) --- */
+const INSTRUMENT_BANKS = {
+  piano: {
+    localUrl: "samples/",
+    cdnUrl: "https://tonejs.github.io/audio/salamander/",
+    buffers: new Map(),
+    loadingStarted: false,
+    samples: [
+      // Registre médium en priorité pour une disponibilité quasi instantanée
+      { midi: 60, file: "C4.mp3"  },
+      { midi: 63, file: "Ds4.mp3" },
+      { midi: 66, file: "Fs4.mp3" },
+      { midi: 69, file: "A4.mp3"  },
+      { midi: 57, file: "A3.mp3"  },
+      { midi: 54, file: "Fs3.mp3" },
+      { midi: 51, file: "Ds3.mp3" },
+      { midi: 48, file: "C3.mp3"  },
+      { midi: 72, file: "C5.mp3"  },
+      { midi: 75, file: "Ds5.mp3" },
+      { midi: 78, file: "Fs5.mp3" },
+      { midi: 81, file: "A5.mp3"  },
+      // Registres grave et aigu ensuite
+      { midi: 45, file: "A2.mp3"  },
+      { midi: 42, file: "Fs2.mp3" },
+      { midi: 39, file: "Ds2.mp3" },
+      { midi: 36, file: "C2.mp3"  },
+      { midi: 33, file: "A1.mp3"  },
+      { midi: 84, file: "C6.mp3"  },
+      { midi: 87, file: "Ds6.mp3" },
+      { midi: 90, file: "Fs6.mp3" },
+      { midi: 93, file: "A6.mp3"  },
+      { midi: 96, file: "C7.mp3"  }
+    ]
+  },
+  strings: {
+    localUrl: "samples/strings/",
+    cdnUrl: "https://gleitz.github.io/midi-js-soundfonts/FluidR3_GM/string_ensemble_1-mp3/",
+    buffers: new Map(),
+    loadingStarted: false,
+    samples: [
+      // Registre médium en priorité
+      { midi: 60, file: "C4.mp3"  },
+      { midi: 63, file: "Eb4.mp3" },
+      { midi: 66, file: "Gb4.mp3" },
+      { midi: 69, file: "A4.mp3"  },
+      { midi: 57, file: "A3.mp3"  },
+      { midi: 54, file: "Gb3.mp3" },
+      { midi: 51, file: "Eb3.mp3" },
+      { midi: 48, file: "C3.mp3"  },
+      { midi: 72, file: "C5.mp3"  },
+      { midi: 75, file: "Eb5.mp3" },
+      { midi: 78, file: "Gb5.mp3" },
+      { midi: 81, file: "A5.mp3"  },
+      // Registres grave et aigu ensuite
+      { midi: 45, file: "A2.mp3"  },
+      { midi: 42, file: "Gb2.mp3" },
+      { midi: 39, file: "Eb2.mp3" },
+      { midi: 36, file: "C2.mp3"  },
+      { midi: 33, file: "A1.mp3"  },
+      { midi: 84, file: "C6.mp3"  },
+      { midi: 87, file: "Eb6.mp3" },
+      { midi: 90, file: "Gb6.mp3" },
+      { midi: 93, file: "A6.mp3"  },
+      { midi: 96, file: "C7.mp3"  }
+    ]
+  }
+};
 
 let micStream = null;
 let micSourceNode = null;
@@ -109,6 +145,11 @@ function midiToName(midi, preferFlats = activeKeyObj.preferFlats) {
 function getA4Freq() {
   const v = Number(document.getElementById("a4Input").value);
   return Number.isFinite(v) && v >= 430 && v <= 450 ? v : 440;
+}
+
+function getSelectedInstrument() {
+  const sel = document.getElementById("instrumentSelect");
+  return sel && sel.value === "strings" ? "strings" : "piano";
 }
 
 function midiToFreq(midi) {
@@ -169,7 +210,7 @@ function setListenState(state, text) {
   if (lbl) lbl.textContent = text;
 }
 
-/* --- Piano acoustique (Échantillons Salamander + Synthétiseur de secours) --- */
+/* --- Bus Audio, Réverbération & Chargement des Échantillons --- */
 function createConcertHallImpulse(ctx, dur = 1.35, decay = 3.4) {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * dur);
@@ -207,227 +248,259 @@ function createHammerBuffer(ctx, dur = 0.015) {
   return buf;
 }
 
-/**
- * Charge un fichier audio en testant d'abord le dossier local `samples/` puis le CDN en ligne.
- * Vérifie que la réponse n'est pas une page HTML 404 déguisée avant de décoder.
- */
-async function fetchPianoSampleArrayBuffer(fileName) {
-  const candidates = [
-    { url: `${PIANO_SAMPLE_LOCAL_URL}${fileName}`, opts: undefined },
-    { url: `${PIANO_SAMPLE_CDN_URL}${fileName}`, opts: { mode: "cors" } }
-  ];
-  for (const cand of candidates) {
-    try {
-      const resp = await fetch(cand.url, cand.opts);
-      if (!resp.ok) continue;
-      const ct = (resp.headers.get("content-type") || "").toLowerCase();
-      if (ct.includes("text/html")) continue;
-      return await resp.arrayBuffer();
-    } catch (_) {
-      // Passe automatiquement à la source suivante
-    }
+async function fetchAndDecodeSample(url) {
+  if (!audioCtx) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const arr = await res.arrayBuffer();
+    return await audioCtx.decodeAudioData(arr);
+  } catch (_) {
+    return null;
   }
-  return null;
 }
 
 /**
- * Charge les échantillons du Salamander Grand Piano en arrière-plan (concurrence limitée à 4)
- * sans jamais bloquer l'interface ni la lecture (le synthétiseur prend le relais si besoin).
+ * Précharge en arrière-plan les 22 échantillons réels d'un instrument ("piano" ou "strings") :
+ * cherche d'abord dans le dossier local (samples/ ou samples/strings/), puis bascule sur le CDN.
  */
-function preloadSalamanderPianoSamples() {
-  if (!audioCtx || pianoSamplesLoadingStarted) return;
-  pianoSamplesLoadingStarted = true;
+function preloadInstrumentSamples(instrument = "piano") {
+  const bank = INSTRUMENT_BANKS[instrument];
+  if (!bank || bank.loadingStarted || !audioCtx) return;
+  bank.loadingStarted = true;
 
-  const queue = PIANO_SAMPLE_MAP.slice();
-  const maxConcurrent = 4;
+  (async () => {
+    const canTryLocal = typeof window !== "undefined" && window.location.protocol !== "file:";
+    let useLocal = canTryLocal;
 
-  const worker = async () => {
-    while (queue.length > 0 && audioCtx) {
-      const entry = queue.shift();
-      if (!entry || pianoSampleBuffers.has(entry.midi)) continue;
-      try {
-        const arrBuf = await fetchPianoSampleArrayBuffer(entry.file);
-        if (!arrBuf || !audioCtx) continue;
-        const decoded = await audioCtx.decodeAudioData(arrBuf);
-        pianoSampleBuffers.set(entry.midi, decoded);
-      } catch (_) {
-        // Hors-ligne ou erreur réseau : le synthétiseur de secours reste actif pour cette note
+    // Teste rapidement le premier échantillon en local pour éviter 22 requêtes 404 inutiles
+    if (useLocal && bank.samples.length > 0) {
+      const first = bank.samples[0];
+      const localBuf = await fetchAndDecodeSample(`${bank.localUrl}${first.file}`);
+      if (localBuf) {
+        bank.buffers.set(first.midi, localBuf);
+      } else {
+        useLocal = false;
+        const cdnBuf = await fetchAndDecodeSample(`${bank.cdnUrl}${first.file}`);
+        if (cdnBuf) bank.buffers.set(first.midi, cdnBuf);
       }
     }
-  };
 
-  for (let i = 0; i < maxConcurrent; i++) {
-    worker();
-  }
+    const baseUrl = useLocal ? bank.localUrl : bank.cdnUrl;
+    const remaining = bank.samples.filter(s => !bank.buffers.has(s.midi));
+
+    // Charge par petits lots de 4 pour ne jamais saturer le réseau ni le thread audio sur iPad
+    for (let i = 0; i < remaining.length; i += 4) {
+      const chunk = remaining.slice(i, i + 4);
+      await Promise.all(chunk.map(async s => {
+        let buf = await fetchAndDecodeSample(`${baseUrl}${s.file}`);
+        if (!buf && useLocal) {
+          buf = await fetchAndDecodeSample(`${bank.cdnUrl}${s.file}`);
+        }
+        if (buf) bank.buffers.set(s.midi, buf);
+      }));
+    }
+  })();
 }
 
-/**
- * Retourne l'échantillon Salamander chargé le plus proche de la note MIDI demandée
- * (dans une limite de ±4 demi-tons pour préserver le timbre naturel).
- */
-function findNearestPianoSample(midi) {
-  if (pianoSampleBuffers.size === 0) return null;
+function findNearestSample(instrument, midi) {
+  const bank = INSTRUMENT_BANKS[instrument];
+  if (!bank || bank.buffers.size === 0) return null;
   let bestMidi = null;
   let bestDist = Infinity;
-  for (const sampleMidi of pianoSampleBuffers.keys()) {
-    const dist = Math.abs(midi - sampleMidi);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestMidi = sampleMidi;
+  for (const sMidi of bank.buffers.keys()) {
+    const d = Math.abs(sMidi - midi);
+    if (d < bestDist) {
+      bestDist = d;
+      bestMidi = sMidi;
     }
   }
-  if (bestMidi === null || bestDist > 4) return null;
-  return { sampleMidi: bestMidi, buffer: pianoSampleBuffers.get(bestMidi) };
+  if (bestMidi === null || bestDist > 12) return null;
+  return { sampleMidi: bestMidi, buffer: bank.buffers.get(bestMidi) };
 }
 
-/**
- * Connecte un nœud vers pianoDryBus en appliquant un léger panoramique stéréo
- * (graves légèrement à gauche, aigus légèrement à droite) si StereoPannerNode est disponible.
- */
-function connectWithPianoPan(sourceNode, midi) {
-  if (audioCtx && typeof audioCtx.createStereoPanner === "function") {
-    const panner = audioCtx.createStereoPanner();
-    const pan = Math.max(-0.28, Math.min(0.28, ((midi - 60) / 36) * 0.28));
-    panner.pan.setValueAtTime(pan, audioCtx.currentTime);
-    sourceNode.connect(panner);
-    panner.connect(pianoDryBus);
+function connectWithPianoPan(node, midi) {
+  if (!audioCtx || !pianoDryBus || !pianoReverbSend) return;
+  if (typeof audioCtx.createStereoPanner === "function") {
+    const pan = audioCtx.createStereoPanner();
+    const panVal = Math.max(-0.26, Math.min(0.26, ((midi - 60) / 36) * 0.24));
+    pan.pan.setValueAtTime(panVal, audioCtx.currentTime);
+    node.connect(pan);
+    pan.connect(pianoDryBus);
+    pan.connect(pianoReverbSend);
   } else {
-    sourceNode.connect(pianoDryBus);
+    node.connect(pianoDryBus);
+    node.connect(pianoReverbSend);
   }
 }
 
 async function ensureAudioContext() {
-  try {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error("Web Audio API indisponible");
-      audioCtx = new AC();
-      hammerNoiseBuffer = createHammerBuffer(audioCtx);
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return false;
+  if (!audioCtx) {
+    audioCtx = new AudioCtx();
+    pianoDryBus = audioCtx.createGain();
+    pianoDryBus.gain.setValueAtTime(1.0, audioCtx.currentTime);
 
-      pianoDryBus = audioCtx.createGain();
-      pianoDryBus.gain.setValueAtTime(0.92, audioCtx.currentTime);
+    pianoReverbSend = audioCtx.createGain();
+    pianoReverbSend.gain.setValueAtTime(1.0, audioCtx.currentTime);
 
-      const f1 = audioCtx.createBiquadFilter();
-      f1.type = "peaking"; f1.frequency.setValueAtTime(240, audioCtx.currentTime); f1.Q.setValueAtTime(1.6, audioCtx.currentTime); f1.gain.setValueAtTime(1.4, audioCtx.currentTime);
-      const f2 = audioCtx.createBiquadFilter();
-      f2.type = "peaking"; f2.frequency.setValueAtTime(1250, audioCtx.currentTime); f2.Q.setValueAtTime(1.8, audioCtx.currentTime); f2.gain.setValueAtTime(1.2, audioCtx.currentTime);
+    pianoReverbNode = audioCtx.createConvolver();
+    pianoReverbNode.buffer = createConcertHallImpulse(audioCtx, 1.35, 3.4);
 
-      pianoReverbSend = audioCtx.createGain();
-      pianoReverbNode = audioCtx.createConvolver();
-      pianoReverbNode.buffer = createConcertHallImpulse(audioCtx);
-      pianoReverbWet = audioCtx.createGain();
-      pianoReverbWet.gain.setValueAtTime(Number(document.getElementById("revRange").value) || 0.15, audioCtx.currentTime);
+    pianoReverbWet = audioCtx.createGain();
+    const revVal = Number(document.getElementById("revRange")?.value);
+    pianoReverbWet.gain.setValueAtTime(Number.isFinite(revVal) ? revVal : 0.15, audioCtx.currentTime);
 
-      masterGainNode = audioCtx.createGain();
-      masterGainNode.gain.setValueAtTime(Number(document.getElementById("volRange").value) || 1.35, audioCtx.currentTime);
+    masterGainNode = audioCtx.createGain();
+    const volVal = Number(document.getElementById("volRange")?.value) || 1.35;
+    masterGainNode.gain.setValueAtTime(volVal, audioCtx.currentTime);
 
-      compressorNode = audioCtx.createDynamicsCompressor();
-      compressorNode.threshold.setValueAtTime(-11, audioCtx.currentTime);
-      compressorNode.knee.setValueAtTime(16, audioCtx.currentTime);
-      compressorNode.ratio.setValueAtTime(4, audioCtx.currentTime);
+    compressorNode = audioCtx.createDynamicsCompressor();
+    compressorNode.threshold.setValueAtTime(-10, audioCtx.currentTime);
+    compressorNode.knee.setValueAtTime(12, audioCtx.currentTime);
+    compressorNode.ratio.setValueAtTime(4, audioCtx.currentTime);
+    compressorNode.attack.setValueAtTime(0.005, audioCtx.currentTime);
+    compressorNode.release.setValueAtTime(0.18, audioCtx.currentTime);
 
-      pianoDryBus.connect(f1);
-      f1.connect(f2);
-      f2.connect(masterGainNode);
-      f2.connect(pianoReverbSend);
-      pianoReverbSend.connect(pianoReverbNode);
-      pianoReverbNode.connect(pianoReverbWet);
-      pianoReverbWet.connect(masterGainNode);
-      masterGainNode.connect(compressorNode);
-      compressorNode.connect(audioCtx.destination);
+    hammerNoiseBuffer = createHammerBuffer(audioCtx, 0.015);
 
-      // Lance le chargement asynchrone des vrais échantillons de piano à queue
-      preloadSalamanderPianoSamples();
-    }
-    if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
-      await audioCtx.resume();
-    }
-    return true;
-  } catch (err) {
-    showToast(`Erreur audio : ${err.message}`, "err");
-    return false;
+    pianoDryBus.connect(masterGainNode);
+    pianoReverbSend.connect(pianoReverbNode);
+    pianoReverbNode.connect(pianoReverbWet);
+    pianoReverbWet.connect(masterGainNode);
+    masterGainNode.connect(compressorNode);
+    compressorNode.connect(audioCtx.destination);
   }
+
+  if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
+    try {
+      await audioCtx.resume();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  preloadInstrumentSamples(getSelectedInstrument());
+  return true;
 }
 
-/**
- * Synthétiseur de secours (utilisé automatiquement hors-ligne ou pendant la 1re seconde de chargement).
- */
+/* --- Synthétiseurs de secours (pendant la 1re seconde de chargement ou hors-ligne sans cache) --- */
 function playSynthPianoNote(midi, startTime, duration = 1.6, velocity = 0.82) {
   if (!audioCtx || !pianoDryBus) return;
   const f0 = midiToFreq(midi);
-  const timbre = document.getElementById("timbreSelect").value;
-  const partials = timbre === "warm"
-    ? [1.0, 0.44, 0.20, 0.09, 0.04, 0.018, 0.008]
-    : timbre === "clear"
-    ? [1.0, 0.56, 0.34, 0.20, 0.11, 0.06, 0.03]
-    : [1.0, 0.50, 0.27, 0.15, 0.08, 0.04, 0.018];
-  const cutMult = timbre === "warm" ? 4.8 : timbre === "clear" ? 9.0 : 6.8;
+  const stopAt = startTime + duration + 0.28;
+  const env = audioCtx.createGain();
+  const peak = Math.min(0.32, 0.24 * velocity * (midi > 76 ? 0.85 : 1.0));
 
-  const peakGain = Math.min(0.28, 0.22 * velocity * (midi > 74 ? 0.85 : 1.0));
-  const inharm = midi < 48 ? 0.00012 : 0.00009;
+  env.gain.setValueAtTime(0.0001, startTime);
+  env.gain.linearRampToValueAtTime(peak, startTime + 0.006);
+  env.gain.exponentialRampToValueAtTime(peak * 0.42, startTime + Math.min(0.28, duration * 0.4));
+  env.gain.exponentialRampToValueAtTime(Math.max(0.0008, peak * 0.14), startTime + duration);
+  env.gain.exponentialRampToValueAtTime(0.0001, stopAt);
 
   const lpf = audioCtx.createBiquadFilter();
   lpf.type = "lowpass";
-  lpf.frequency.setValueAtTime(Math.min(6800, Math.max(520, f0 * cutMult)), startTime);
-  lpf.frequency.exponentialRampToValueAtTime(Math.min(4200, Math.max(280, f0 * 2.4)), startTime + Math.min(0.45, duration * 0.5));
+  lpf.frequency.setValueAtTime(Math.min(7200, Math.max(1200, f0 * 9)), startTime);
+  lpf.frequency.exponentialRampToValueAtTime(Math.min(2400, Math.max(480, f0 * 2.8)), startTime + duration);
 
-  const env = audioCtx.createGain();
-  const midLvl = Math.max(0.001, peakGain * 0.48);
-  const tailLvl = Math.max(0.0006, peakGain * (midi > 72 ? 0.16 : 0.28));
-  const releaseTime = 0.14;
-  const endAt = startTime + duration + releaseTime;
-  env.gain.setValueAtTime(0.00008, startTime);
-  env.gain.linearRampToValueAtTime(peakGain, startTime + 0.006);
-  env.gain.exponentialRampToValueAtTime(midLvl, startTime + Math.min(0.28, duration * 0.32));
-  env.gain.exponentialRampToValueAtTime(tailLvl, Math.max(startTime + 0.10, startTime + duration));
-  env.gain.exponentialRampToValueAtTime(0.00008, endAt);
-
-  partials.forEach((amp, idx) => {
-    const n = idx + 1;
-    const pf = f0 * n * Math.sqrt(1 + inharm * n * n);
-    if (pf > 13000) return;
+  const partials = [
+    { mult: 1, amp: 1.00, detune: -0.7 },
+    { mult: 1, amp: 0.72, detune: +0.7 },
+    { mult: 2, amp: 0.46, detune: +0.4 },
+    { mult: 3, amp: 0.22, detune: -0.4 },
+    { mult: 4, amp: 0.11, detune: +0.8 },
+    { mult: 5, amp: 0.06, detune: +1.2 }
+  ];
+  partials.forEach(p => {
+    const freq = f0 * p.mult;
+    if (freq > audioCtx.sampleRate * 0.44) return;
     const osc = audioCtx.createOscillator();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(pf, startTime);
+    osc.frequency.setValueAtTime(freq, startTime);
+    osc.detune.setValueAtTime(p.detune, startTime);
     const g = audioCtx.createGain();
-    g.gain.setValueAtTime(amp, startTime);
-    if (n > 1) {
-      g.gain.exponentialRampToValueAtTime(Math.max(0.00015, amp * 0.14), startTime + Math.max(0.15, duration / Math.pow(n, 0.65)));
-    }
+    g.gain.setValueAtTime(p.amp * 0.35, startTime);
     osc.connect(g);
     g.connect(lpf);
     osc.start(startTime);
-    osc.stop(endAt + 0.04);
+    osc.stop(stopAt + 0.03);
+  });
+
+  if (hammerNoiseBuffer) {
+    const hSrc = audioCtx.createBufferSource();
+    hSrc.buffer = hammerNoiseBuffer;
+    const hGain = audioCtx.createGain();
+    hGain.gain.setValueAtTime(0.08 * velocity, startTime);
+    hSrc.connect(hGain);
+    hGain.connect(lpf);
+    hSrc.start(startTime);
+  }
+
+  lpf.connect(env);
+  connectWithPianoPan(env, midi);
+}
+
+function playSynthStringsNote(midi, startTime, duration = 1.6, velocity = 0.82) {
+  if (!audioCtx || !pianoDryBus) return;
+  const f0 = midiToFreq(midi);
+  const attackTime = Math.min(0.14, Math.max(0.045, duration * 0.16));
+  const releaseTime = Math.min(0.30, Math.max(0.14, duration * 0.25));
+  const releaseStart = Math.max(startTime + attackTime + 0.02, startTime + duration);
+  const stopAt = releaseStart + releaseTime;
+  const peakGain = Math.min(0.20, 0.14 * velocity * (midi > 76 ? 0.82 : midi < 48 ? 1.08 : 1.0));
+
+  const lpf = audioCtx.createBiquadFilter();
+  lpf.type = "lowpass";
+  const baseCutoff = Math.min(3200, Math.max(680, f0 * 4.0));
+  lpf.frequency.setValueAtTime(baseCutoff * 0.65, startTime);
+  lpf.frequency.exponentialRampToValueAtTime(baseCutoff, startTime + attackTime * 1.4);
+  lpf.frequency.setValueAtTime(baseCutoff * 0.9, releaseStart);
+  lpf.frequency.exponentialRampToValueAtTime(Math.max(420, baseCutoff * 0.5), stopAt);
+  lpf.Q.setValueAtTime(0.7, startTime);
+
+  const env = audioCtx.createGain();
+  env.gain.setValueAtTime(0.0001, startTime);
+  env.gain.linearRampToValueAtTime(peakGain, startTime + attackTime);
+  env.gain.setValueAtTime(peakGain * 0.94, releaseStart);
+  env.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+
+  const voices = [
+    { type: "sawtooth", detune: -8.0, gain: 0.36 },
+    { type: "sawtooth", detune:  0.0, gain: 0.38 },
+    { type: "sawtooth", detune: +8.0, gain: 0.36 },
+    { type: "triangle", detune: +2.0, gain: 0.24 }
+  ];
+  voices.forEach(v => {
+    const osc = audioCtx.createOscillator();
+    osc.type = v.type;
+    osc.frequency.setValueAtTime(f0, startTime);
+    osc.detune.setValueAtTime(v.detune, startTime);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(v.gain, startTime);
+    osc.connect(g);
+    g.connect(lpf);
+    osc.start(startTime);
+    osc.stop(stopAt + 0.04);
   });
 
   lpf.connect(env);
   connectWithPianoPan(env, midi);
-
-  if (hammerNoiseBuffer) {
-    const src = audioCtx.createBufferSource();
-    src.buffer = hammerNoiseBuffer;
-    const bp = audioCtx.createBiquadFilter();
-    bp.type = "bandpass";
-    bp.frequency.setValueAtTime(Math.min(4600, Math.max(700, f0 * 3.8)), startTime);
-    const hg = audioCtx.createGain();
-    hg.gain.setValueAtTime(peakGain * 0.10, startTime);
-    hg.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.016);
-    src.connect(bp);
-    bp.connect(hg);
-    connectWithPianoPan(hg, midi);
-    src.start(startTime);
-  }
 }
 
 /**
- * Joue une note de piano acoustique : utilise l'échantillon Salamander Grand Piano
- * si chargé (ajusté au demi-ton et au diapason La3), sinon bascule sur le synthétiseur.
+ * Joue une note échantillonnée avec l'instrument actif (Piano à queue Salamander
+ * ou Ensemble de cordes symphoniques FluidR3 GM), avec secours synthétique transparent.
  */
 function playPianoNote(midi, startTime, duration = 1.6, velocity = 0.82) {
   if (!audioCtx || !pianoDryBus) return;
-  const match = findNearestPianoSample(midi);
+  const inst = getSelectedInstrument();
+  preloadInstrumentSamples(inst);
+
+  const match = findNearestSample(inst, midi);
   if (!match) {
-    playSynthPianoNote(midi, startTime, duration, velocity);
+    if (inst === "strings") playSynthStringsNote(midi, startTime, duration, velocity);
+    else playSynthPianoNote(midi, startTime, duration, velocity);
     return;
   }
 
@@ -438,38 +511,23 @@ function playPianoNote(midi, startTime, duration = 1.6, velocity = 0.82) {
   const tuningRatio = getA4Freq() / 440;
   src.playbackRate.setValueAtTime(Math.pow(2, semitoneDiff / 12) * tuningRatio, startTime);
 
-  // Respecte le réglage de timbre (feutre doux / équilibré / clair)
-  const timbre = document.getElementById("timbreSelect").value;
-  let lastNode = src;
-  if (timbre === "warm") {
-    const lpf = audioCtx.createBiquadFilter();
-    lpf.type = "lowpass";
-    lpf.frequency.setValueAtTime(3400, startTime);
-    lpf.Q.setValueAtTime(0.7, startTime);
-    lastNode.connect(lpf);
-    lastNode = lpf;
-  } else if (timbre === "clear") {
-    const shelf = audioCtx.createBiquadFilter();
-    shelf.type = "highshelf";
-    shelf.frequency.setValueAtTime(2200, startTime);
-    shelf.gain.setValueAtTime(3.2, startTime);
-    lastNode.connect(shelf);
-    lastNode = shelf;
-  }
-
-  // Enveloppe naturelle avec retombée d'étouffoir en fin de note
   const env = audioCtx.createGain();
-  const baseGain = Math.min(0.68, 0.56 * velocity * (midi > 76 ? 0.88 : 1.0));
-  const releaseTime = 0.22;
-  const releaseStart = Math.max(startTime + 0.04, startTime + duration);
+  const isStrings = inst === "strings";
+  const attackTime = isStrings ? Math.min(0.065, Math.max(0.02, duration * 0.09)) : 0.004;
+  const releaseTime = isStrings ? 0.26 : 0.22;
+  const baseGain = isStrings
+    ? Math.min(0.56, 0.45 * velocity * (midi > 76 ? 0.86 : 1.0))
+    : Math.min(0.68, 0.56 * velocity * (midi > 76 ? 0.88 : 1.0));
+
+  const releaseStart = Math.max(startTime + attackTime + 0.02, startTime + duration);
   const stopAt = releaseStart + releaseTime;
 
   env.gain.setValueAtTime(0.0001, startTime);
-  env.gain.linearRampToValueAtTime(baseGain, startTime + 0.004);
+  env.gain.linearRampToValueAtTime(baseGain, startTime + attackTime);
   env.gain.setValueAtTime(baseGain, releaseStart);
   env.gain.exponentialRampToValueAtTime(0.0001, stopAt);
 
-  lastNode.connect(env);
+  src.connect(env);
   connectWithPianoPan(env, midi);
 
   src.start(startTime);
@@ -477,9 +535,12 @@ function playPianoNote(midi, startTime, duration = 1.6, velocity = 0.82) {
 }
 
 function playPianoChordVoiced(notes, startTime, duration) {
+  const isStrings = getSelectedInstrument() === "strings";
+  const chordScale = isStrings ? Math.min(1, 3.4 / Math.max(3, notes.length)) : 1;
   notes.forEach((m, idx) => {
-    const vel = idx === 0 ? 0.88 : idx === notes.length - 1 ? 0.86 : 0.72;
-    playPianoNote(m, startTime + idx * 0.005, duration, vel);
+    const vel = (idx === 0 ? 0.88 : idx === notes.length - 1 ? 0.86 : 0.72) * chordScale;
+    const offset = isStrings ? 0 : idx * 0.005;
+    playPianoNote(m, startTime + offset, duration, vel);
   });
 }
 

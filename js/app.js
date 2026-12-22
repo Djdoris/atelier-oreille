@@ -223,7 +223,7 @@ function collectCurrentPrefs() {
     font: root.dataset.font || "sans",
     staffSize: root.dataset.staff || "normal",
     keyId: document.getElementById("keySelect").value,
-    timbre: document.getElementById("timbreSelect").value,
+    instrument: document.getElementById("instrumentSelect") ? document.getElementById("instrumentSelect").value : "piano",
     vol: document.getElementById("volRange").value,
     rev: document.getElementById("revRange").value,
     a4: document.getElementById("a4Input").value,
@@ -256,7 +256,9 @@ function applyPrefsObject(p) {
   try {
     applyAppearance(p.theme || "ivory", p.accent || "gold", p.font || "sans", p.staffSize || "normal");
     if (p.keyId) document.getElementById("keySelect").value = p.keyId;
-    if (p.timbre) document.getElementById("timbreSelect").value = p.timbre;
+    if (p.instrument && document.getElementById("instrumentSelect")) {
+      document.getElementById("instrumentSelect").value = p.instrument;
+    }
     if (p.vol) document.getElementById("volRange").value = p.vol;
     if (p.rev !== undefined) document.getElementById("revRange").value = p.rev;
     if (p.a4) document.getElementById("a4Input").value = p.a4;
@@ -2823,7 +2825,7 @@ function wireEvents() {
   ["volRange", "revRange", "a4Input", "preampRange", "threshRange", "vocalTolRange"].forEach(id => {
     document.getElementById(id).addEventListener("input", () => { updateAudioSlidersUI(); savePrefs(); });
   });
-  ["timbreSelect", "autoListenToggle", "keySelect"].forEach(id => {
+  ["autoListenToggle", "keySelect", "instrumentSelect"].forEach(id => {
     document.getElementById(id).addEventListener("change", savePrefs);
   });
 

@@ -1,8 +1,8 @@
 /* =========================================================================
-   SERVICE WORKER : MODE HORS-LIGNE (APP SHELL, POLICES & ÉCHANTILLONS PIANO)
+   SERVICE WORKER : MODE HORS-LIGNE (APP SHELL, POLICES & ÉCHANTILLONS AUDIO)
    ========================================================================= */
 
-const CACHE_NAME = "atelier-oreille-v1";
+const CACHE_NAME = "atelier-oreille-v2";
 
 // Fichiers essentiels de l'application pré-mis en cache à l'installation
 const APP_SHELL_ASSETS = [
@@ -21,10 +21,6 @@ const APP_SHELL_ASSETS = [
   "./js/app.js"
 ];
 
-/**
- * Installation : pré-cache les fichiers de base de l'application sans bloquer
- * si une ressource optionnelle échoue, puis active immédiatement la nouvelle version.
- */
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(async cache => {
@@ -37,10 +33,6 @@ self.addEventListener("install", event => {
   );
 });
 
-/**
- * Activation : supprime les anciens caches obsolètes et prend le contrôle
- * des onglets ouverts sans attendre un rechargement manuel.
- */
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys().then(keys =>
@@ -54,8 +46,8 @@ self.addEventListener("activate", event => {
 });
 
 /**
- * Détermine si une requête correspond à une ressource immuable (échantillons audio,
- * polices musicales ou CDN statiques) qui doit être servie en priorité depuis le cache.
+ * Ressources immuables (échantillons piano & cordes, polices musicales et CDN statiques)
+ * servies en priorité depuis le cache pour un fonctionnement instantané hors-ligne.
  */
 function isCacheFirstAsset(url) {
   const href = url.href;
@@ -64,6 +56,7 @@ function isCacheFirstAsset(url) {
     path.includes("/samples/") ||
     path.includes("/fonts/") ||
     href.startsWith("https://tonejs.github.io/audio/salamander/") ||
+    href.startsWith("https://gleitz.github.io/midi-js-soundfonts/") ||
     href.startsWith("https://cdn.jsdelivr.net/gh/steinbergmedia/bravura") ||
     href.startsWith("https://fonts.googleapis.com/") ||
     href.startsWith("https://fonts.gstatic.com/") ||
@@ -71,10 +64,6 @@ function isCacheFirstAsset(url) {
   );
 }
 
-/**
- * Stratégie Cache-First : renvoie instantanément depuis le cache si disponible,
- * sinon télécharge sur le réseau et stocke la réponse pour les usages hors-ligne futurs.
- */
 async function handleCacheFirst(request) {
   const cache = await caches.open(CACHE_NAME);
   const cached = await cache.match(request);
@@ -91,10 +80,6 @@ async function handleCacheFirst(request) {
   }
 }
 
-/**
- * Stratégie Network-First : récupère toujours la version la plus récente en ligne
- * (pratique lors des mises à jour sur GitHub Pages), et bascule sur le cache en mode avion.
- */
 async function handleNetworkFirst(request) {
   const cache = await caches.open(CACHE_NAME);
   try {
@@ -106,7 +91,6 @@ async function handleNetworkFirst(request) {
   } catch (_) {
     const cached = await cache.match(request);
     if (cached) return cached;
-    // Secours pour les navigations vers la racine
     if (request.mode === "navigate") {
       const indexFallback = await cache.match("./index.html");
       if (indexFallback) return indexFallback;
@@ -139,7 +123,6 @@ self.addEventListener("fetch", event => {
     return;
   }
 
-  // Fichiers applicatifs du même domaine : Network-First avec secours Cache
   if (url.origin === self.location.origin) {
     event.respondWith(handleNetworkFirst(req));
   }
