@@ -1,54 +1,138 @@
 /* =========================================================================
-   MODULE APP : COMPTES (CLOUD SUPABASE + LOCAL), PROGRAMMES & ÉVÉNEMENTS UI
+   MODULE APPLICATION : INTERFACE, PRÉFÉRENCES, CATALOGUE, PROGRAMMES & COMPTES
    ========================================================================= */
 
-/* --- CONFIGURATION DES COMPTES MULTI-APPAREILS (SUPABASE) ---
-   Pour activer les comptes en ligne, suivez le guide "guide_comptes_en_ligne.md"
-   puis collez ci-dessous l'URL et la clé publique (anon) de votre projet Supabase.
-   Laissez vide pour fonctionner en mode local uniquement. */
+/* --- Configuration Cloud Supabase (laisser vide pour le mode 100 % local) --- */
 const CLOUD_CONFIG = {
   supabaseUrl: "",
   supabaseAnonKey: ""
 };
 
-const ACCOUNTS_STORAGE_KEY = "atelier_oreille_accounts_v1";
-const SESSION_STORAGE_KEY = "atelier_oreille_session_v1";
-const CLOUD_TOKEN_STORAGE_KEY = "atelier_oreille_cloud_token_v1";
+const WORKSHOP_META = {
+  single_chord:   { label: "1. Accords isolés",      short: "Accords",      usesMic: true  },
+  progression:    { label: "2. Progressions",        short: "Progressions", usesMic: true  },
+  melody:         { label: "3. Dictées mélodiques",  short: "Dictées",      usesMic: true  },
+  interval:       { label: "4. Intervalles",         short: "Intervalles",  usesMic: true  },
+  sight_singing:  { label: "5. Déchiffrage chanté",  short: "Déchiffrage",  usesMic: true  },
+  faults:         { label: "6. Dépistage de fautes", short: "Fautes",       usesMic: false },
+  chord_arpeggio: { label: "7. Arpèges chantés",     short: "Arpèges",      usesMic: true  }
+};
 
-let currentUser = null; // { key, username, createdAt, mode: "cloud" | "local", token? }
-let authModalMode = "login"; // "login" | "register"
-let resetScoresConfirmTimer = null;
-let deleteAccountConfirmTimer = null;
-let cloudSaveTimer = null;
-let isApplyingRemoteState = false;
-let cloudSyncOffline = false;
-let cloudSyncDirty = false;
-let lastCloudErrorToastAt = 0;
+const THEME_BAR_COLORS = {
+  paper: "#f8fafc",
+  ivory: "#f6f1e7",
+  slate: "#111827",
+  night: "#070b14"
+};
 
-/* --- État des programmes d'entraînement personnalisés --- */
-let userPrograms = [];
+const STEP_LABELS = [
+  { semi: 1,  label: "2m" },
+  { semi: 2,  label: "2M" },
+  { semi: 3,  label: "3m" },
+  { semi: 4,  label: "3M" },
+  { semi: 5,  label: "4J" },
+  { semi: 6,  label: "4+" },
+  { semi: 7,  label: "5J" },
+  { semi: 8,  label: "6m" },
+  { semi: 9,  label: "6M" },
+  { semi: 10, label: "7m" },
+  { semi: 11, label: "7M" },
+  { semi: 12, label: "8J" }
+];
+
+const STORAGE_KEYS = {
+  guestPrefs: "atelier_oreille_prefs_v2",
+  localUsers: "atelier_oreille_local_users_v1",
+  localSession: "atelier_oreille_local_session_v1",
+  cloudToken: "atelier_oreille_cloud_token_v1"
+};
+
+/* --- État d'interface, comptes & programmes --- */
+let appInitialized = false;
+let screenWakeLock = null;
+let _cachedFallbackMarches = null;
+
+let currentUser = null;        // { username, createdAt, token? }
+let userPrograms = [];         // Liste des programmes personnalisés de l'utilisateur
+let authModalMode = "login";   // "login" | "register"
+let resetScoresArmed = false;
+let deleteAccountArmed = false;
+let exitProgramArmed = false;
+let pendingDeleteProgramId = null;
+
 let editingProgramId = null;
-let editingProgramDraft = null;
-let editingProgramStepIndex = null;
-let savedLiveSettingsSnapshot = null;
-let activeProgramSession = null;
-let savedPreProgramSettings = null;
-let programTransitionTimer = null;
-let exitProgramConfirmTimer = null;
+let editingProgramSteps = [];
+let drawerProgramStepIndex = null; // null = réglages directs de l'atelier, sinon index d'étape
+let drawerSavedSnapshot = null;    // sauvegarde des réglages live avant édition d'étape
+
+let activeProgramSession = null;   // session en cours d'exécution
+let lastScoreTrack = {};           // suivi des incréments de score pour le mode Programme
+let cloudSaveTimer = null;
+
+let selectedRepertoireIds = new Set();
+let selectedMarcheIds = new Set();
+let repModalOnlySelected = false;
+let repStaffObserver = null;
+
+/* --- Diagnostic d'erreur visible (utile sur iPad ou en local) --- */
+function showRuntimeErrorBanner(context, err) {
+  console.error(`[Atelier] ${context}`, err);
+  if (typeof document === "undefined" || !document.body) return;
+  let banner = document.getElementById("runtimeErrorBanner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "runtimeErrorBanner";
+    banner.className = "fixed top-2 left-2 right-2 z-[99] rounded-xl border border-rose-500/40 bg-rose-950 text-rose-50 px-3.5 py-2.5 text-xs shadow-xl flex items-start justify-between gap-3";
+    banner.innerHTML = `<div id="runtimeErrorBannerText" class="font-mono break-words leading-snug"></div><button type="button" id="closeRuntimeErrorBanner" class="px-2 py-0.5 rounded bg-rose-800 hover:bg-rose-700 font-bold shrink-0 cursor-pointer">✕</button>`;
+    document.body.appendChild(banner);
+    const closeBtn = banner.querySelector("#closeRuntimeErrorBanner");
+    if (closeBtn) closeBtn.addEventListener("click", () => banner.remove());
+  }
+  const msg = err && err.message ? err.message : String(err || "Erreur inconnue");
+  const textEl = banner.querySelector("#runtimeErrorBannerText");
+  if (textEl) textEl.textContent = `Erreur (${context}) : ${msg}`;
+}
+
+window.addEventListener("error", e => {
+  if (!e.message && !e.error) return;
+  const loc = e.filename ? `${e.filename.split("/").pop()}:${e.lineno || "?"}` : "script";
+  showRuntimeErrorBanner(loc, e.error || e.message);
+});
+
+/* --- Stockage sécurisé (compatible file:// et navigation privée) --- */
+function safeStorageGet(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (_) {
+    return null;
+  }
+}
+
+function safeStorageSet(key, val) {
+  try {
+    window.localStorage.setItem(key, val);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch (_) {}
+}
 
 /* --- Verrou de veille écran (Wake Lock API) --- */
-let screenWakeLock = null;
-
 async function acquireScreenWakeLock() {
-  if (typeof navigator === "undefined" || !("wakeLock" in navigator) || document.hidden) return;
+  if (!("wakeLock" in navigator) || screenWakeLock) return;
   try {
-    if (screenWakeLock && !screenWakeLock.released) return;
     screenWakeLock = await navigator.wakeLock.request("screen");
     screenWakeLock.addEventListener("release", () => {
       screenWakeLock = null;
-    }, { once: true });
+    });
   } catch (_) {
-    // Ignoré si le navigateur ou le contexte refuse le Wake Lock
+    screenWakeLock = null;
   }
 }
 
@@ -60,1064 +144,1015 @@ async function releaseScreenWakeLock() {
   screenWakeLock = null;
 }
 
-let selectedRepertoireIds = new Set(REPERTOIRE_PROGRESSIONS.map(p => p.id));
-let repModalOnlySelected = false;
-let repStaffObserver = null;
+/* --- Accès sécurisés au répertoire et aux marches harmoniques --- */
+function getRepertoireList() {
+  return (typeof REPERTOIRE_PROGRESSIONS !== "undefined" && Array.isArray(REPERTOIRE_PROGRESSIONS))
+    ? REPERTOIRE_PROGRESSIONS
+    : [];
+}
 
-/* --- Client léger Supabase RPC (sans SDK externe) --- */
-function isCloudEnabled() {
-  return Boolean(
-    CLOUD_CONFIG.supabaseUrl &&
-    CLOUD_CONFIG.supabaseUrl.trim() &&
-    CLOUD_CONFIG.supabaseAnonKey &&
-    CLOUD_CONFIG.supabaseAnonKey.trim()
+function getMarchesList() {
+  if (typeof MARCHES_PROGRESSIONS !== "undefined" && Array.isArray(MARCHES_PROGRESSIONS)) {
+    return MARCHES_PROGRESSIONS;
+  }
+  if (_cachedFallbackMarches) return _cachedFallbackMarches;
+  if (typeof MARCHES_RAW !== "undefined" && typeof buildValidatedRepertoire === "function") {
+    _cachedFallbackMarches = buildValidatedRepertoire(MARCHES_RAW, "march", "Marches harmoniques");
+    return _cachedFallbackMarches;
+  }
+  return [];
+}
+
+function getAllCatalogProgressions() {
+  return [...getRepertoireList(), ...getMarchesList()];
+}
+
+function isProgChecked(prog) {
+  if (!prog) return false;
+  return prog.category === "march"
+    ? selectedMarcheIds.has(prog.id)
+    : selectedRepertoireIds.has(prog.id);
+}
+
+function setProgChecked(prog, checked) {
+  if (!prog) return;
+  const set = prog.category === "march" ? selectedMarcheIds : selectedRepertoireIds;
+  if (checked) set.add(prog.id);
+  else set.delete(prog.id);
+}
+
+function getFilteredRepertoireProgressions() {
+  const compEl = document.getElementById("progFilterComposer");
+  const styleEl = document.getElementById("progFilterStyle");
+  const workEl = document.getElementById("progFilterWork");
+  const comp = compEl ? compEl.value : "ALL";
+  const style = styleEl ? styleEl.value : "ALL";
+  const work = workEl ? workEl.value : "ALL";
+
+  const base = getRepertoireList().filter(p =>
+    (!comp || comp === "ALL" || p.composer === comp) &&
+    (!style || style === "ALL" || p.style === style) &&
+    (!work || work === "ALL" || p.work === work)
   );
+  if (selectedRepertoireIds.size > 0) {
+    const picked = base.filter(p => selectedRepertoireIds.has(p.id));
+    if (picked.length > 0) return picked;
+  }
+  return base;
 }
 
-async function callCloudRpc(fnName, payload = {}) {
-  const baseUrl = CLOUD_CONFIG.supabaseUrl.trim().replace(/\/+$/, "");
-  const key = CLOUD_CONFIG.supabaseAnonKey.trim();
-  const res = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      apikey: key,
-      Authorization: `Bearer ${key}`
-    },
-    body: JSON.stringify(payload)
+function getFilteredMarchesProgressions() {
+  const marches = getMarchesList();
+  if (selectedMarcheIds.size > 0) {
+    const picked = marches.filter(p => selectedMarcheIds.has(p.id));
+    if (picked.length > 0) return picked;
+  }
+  return marches;
+}
+
+function updateRepertoireCountIndicators() {
+  const srcEl = document.getElementById("progSourceSelect");
+  const src = srcEl ? srcEl.value : "random";
+  const matchEl = document.getElementById("progCustomMatchCount");
+  if (!matchEl) return;
+  if (src === "marches") {
+    matchEl.textContent = `${getFilteredMarchesProgressions().length} marche(s) active(s) (${selectedMarcheIds.size}/${getMarchesList().length} cochée(s) dans le catalogue).`;
+  } else {
+    matchEl.textContent = `${getFilteredRepertoireProgressions().length} progression(s) active(s) (${selectedRepertoireIds.size}/${getRepertoireList().length} cochée(s) dans le catalogue).`;
+  }
+}
+
+function syncProgSourceUI(source) {
+  const randBox = document.getElementById("progRandomOptions");
+  const custBox = document.getElementById("progCustomOptions");
+  const compWrap = document.getElementById("progFilterComposer")?.closest("label");
+  const styleWrap = document.getElementById("progFilterStyle")?.closest("label");
+  const workWrap = document.getElementById("progFilterWork")?.closest("label");
+
+  const isRandom = source === "random";
+  const isMarches = source === "marches";
+
+  if (randBox) randBox.classList.toggle("hidden", !isRandom);
+  if (custBox) custBox.classList.toggle("hidden", isRandom);
+  [compWrap, styleWrap, workWrap].forEach(el => {
+    if (el) el.classList.toggle("hidden", isMarches);
   });
-  let data = null;
-  try {
-    data = await res.json();
-  } catch (_) {}
-  if (!res.ok) {
-    const msg = (data && (data.message || data.error)) || `Erreur serveur (${res.status})`;
-    throw new Error(msg);
-  }
-  return data;
+  updateRepertoireCountIndicators();
 }
 
-/* --- Hachage SHA-256 (utilisé uniquement en mode local hors-ligne) --- */
-function sha256Fallback(str) {
-  const rightRotate = (v, a) => (v >>> a) | (v << (32 - a));
-  const maxWord = Math.pow(2, 32);
-  let result = "";
-  const words = [];
-  const asciiBitLength = str.length * 8;
-  const hash = [];
-  const k = [];
-  let primeCounter = 0;
-  const isComposite = {};
-
-  for (let candidate = 2; primeCounter < 64; candidate++) {
-    if (!isComposite[candidate]) {
-      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
-      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
-      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
-    }
-  }
-
-  str += "\x80";
-  while ((str.length % 64) - 56) str += "\x00";
-  for (let i = 0; i < str.length; i++) {
-    const j = str.charCodeAt(i);
-    words[i >> 2] |= j << (((3 - i) % 4) * 8);
-  }
-  words[words.length] = (asciiBitLength / maxWord) | 0;
-  words[words.length] = asciiBitLength;
-
-  for (let j = 0; j < words.length; ) {
-    const w = words.slice(j, (j += 16));
-    const oldHash = hash.slice(0);
-    for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2];
-      const a = hash[0], e = hash[4];
-      const temp1 = hash[7]
-        + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
-        + ((e & hash[5]) ^ (~e & hash[6]))
-        + k[i]
-        + (w[i] = i < 16 ? w[i] : (
-          w[i - 16]
-          + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
-          + w[i - 7]
-          + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
-        ) | 0);
-      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
-        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash.unshift((temp1 + temp2) | 0);
-      hash[4] = (hash[4] + temp1) | 0;
-      hash.pop();
-    }
-    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
-  }
-
-  for (let i = 0; i < 8; i++) {
-    for (let j = 3; j + 1; j--) {
-      const b = (hash[i] >> (j * 8)) & 255;
-      result += (b < 16 ? "0" : "") + b.toString(16);
-    }
-  }
-  return result;
-}
-
-async function hashPasswordWithSalt(password, salt) {
-  const input = `${salt}:${password}`;
-  if (typeof crypto !== "undefined" && crypto.subtle && typeof TextEncoder !== "undefined") {
-    try {
-      const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-    } catch (_) {}
-  }
-  return sha256Fallback(unescape(encodeURIComponent(input)));
-}
-
-function generateSalt() {
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    const arr = new Uint8Array(12);
-    crypto.getRandomValues(arr);
-    return Array.from(arr).map(b => b.toString(16).padStart(2, "0")).join("");
-  }
-  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
-}
-
-/* --- Activation contrôlée du microphone --- */
-function requestMicIfNeeded(silent = true) {
-  ensureAudioContext();
-  if (isMicReady || isMicActivating) return;
-  Promise.resolve(activateMicrophone(silent)).then(() => {
-    if (!isMicReady && !silent && typeof showToast === "function") {
-      showToast("Accès au microphone refusé : autorisez le micro dans les réglages de votre navigateur pour utiliser l'écoute.", "warn");
-    }
-  }).catch(() => {
-    if (!silent && typeof showToast === "function") {
-      showToast("Impossible d'activer le microphone : vérifiez les autorisations du navigateur.", "warn");
-    }
+/* =========================================================================
+   CONSTRUCTION DES GRILLES DE PARAMÈTRES (QUALITÉS, INTERVALLES, RYTHMES)
+   ========================================================================= */
+function buildQualityGrid(containerId, cbClass, defaultIds = null) {
+  const box = document.getElementById(containerId);
+  if (!box || typeof CHORD_QUALITIES === "undefined") return;
+  box.innerHTML = "";
+  CHORD_QUALITIES.forEach(q => {
+    const checked = defaultIds ? defaultIds.includes(q.id) : true;
+    const lbl = document.createElement("label");
+    lbl.className = "theme-card-alt rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-2 cursor-pointer";
+    lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(q.id)}" ${checked ? "checked" : ""} class="${cbClass}" /><span class="truncate">${escapeHtml(q.name)}</span>`;
+    box.appendChild(lbl);
   });
 }
 
-/* --- Stockage local & synchronisation Cloud --- */
-function loadAccountsStore() {
-  try {
-    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch (_) {
-    return {};
+function buildStepGrid(containerId, cbClass) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  box.innerHTML = "";
+  STEP_LABELS.forEach(st => {
+    const checked = st.semi <= 7;
+    const lbl = document.createElement("label");
+    lbl.className = "theme-card-alt rounded-xl px-2 py-1.5 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer";
+    lbl.innerHTML = `<input type="checkbox" value="${st.semi}" ${checked ? "checked" : ""} class="${cbClass}" /><span>${st.label}</span>`;
+    box.appendChild(lbl);
+  });
+}
+
+function buildIntervalGrid() {
+  const box = document.getElementById("intervalGrid");
+  if (!box || typeof INTERVAL_CATALOG === "undefined") return;
+  box.innerHTML = "";
+  INTERVAL_CATALOG.forEach(iv => {
+    const checked = iv.semitones <= 12;
+    const lbl = document.createElement("label");
+    lbl.className = "theme-card-alt rounded-xl px-2 py-1.5 text-xs font-medium flex items-center justify-center gap-1 cursor-pointer";
+    lbl.title = iv.name;
+    lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(iv.id)}" ${checked ? "checked" : ""} class="interval-cb" /><span>${escapeHtml(iv.short)}</span>`;
+    box.appendChild(lbl);
+  });
+}
+
+function rebuildSightRhythmCellGrid(preserveIds = null) {
+  const box = document.getElementById("sightRhythmCellGrid");
+  const meterSel = document.getElementById("sightMeterSelect");
+  const heading = document.getElementById("sightRhythmCellsHeading");
+  if (!box || typeof RHYTHM_CELLS === "undefined" || typeof SIGHT_METERS === "undefined") return;
+
+  const meter = SIGHT_METERS[meterSel ? meterSel.value : "4/4"] || SIGHT_METERS["4/4"];
+  const meterType = meter ? meter.type : "simple";
+  if (heading) {
+    heading.textContent = meterType === "compound"
+      ? "Cellules rythmiques (ternaire)"
+      : "Cellules rythmiques (binaire)";
+  }
+
+  const cells = RHYTHM_CELLS.filter(c => c.meterType === meterType);
+  const keepSet = Array.isArray(preserveIds) && preserveIds.length > 0 ? new Set(preserveIds) : null;
+
+  box.innerHTML = "";
+  cells.forEach(cell => {
+    const checked = keepSet ? keepSet.has(cell.id) : Boolean(cell.defaultChecked);
+    const lbl = document.createElement("label");
+    lbl.className = "theme-card-alt rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-2 cursor-pointer";
+    lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(cell.id)}" ${checked ? "checked" : ""} class="rhythm-cell-cb" /><span class="truncate">${escapeHtml(cell.label || cell.name || cell.id)}</span>`;
+    box.appendChild(lbl);
+  });
+}
+
+function populateSightRangeSelects() {
+  const minSel = document.getElementById("sightMinNoteSelect");
+  const maxSel = document.getElementById("sightMaxNoteSelect");
+  if (!minSel || !maxSel) return;
+
+  const fillRange = sel => {
+    const cur = sel.value || "auto";
+    sel.innerHTML = `<option value="auto">Auto (clé)</option>`;
+    for (let m = 40; m <= 84; m++) {
+      const opt = document.createElement("option");
+      opt.value = String(m);
+      opt.textContent = midiToName(m, false);
+      sel.appendChild(opt);
+    }
+    sel.value = cur;
+  };
+  fillRange(minSel);
+  fillRange(maxSel);
+}
+
+function buildCheckboxGrids() {
+  buildQualityGrid("singleQualityGrid", "single-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
+  buildQualityGrid("progQualityGrid", "prog-qual-cb", ["maj", "min", "dim", "dom7", "maj7", "min7", "hdim7"]);
+  buildQualityGrid("arpQualityGrid", "arp-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
+  buildStepGrid("melodyStepGrid", "mel-step-cb");
+  buildStepGrid("sightStepGrid", "sight-step-cb");
+  buildIntervalGrid();
+  rebuildSightRhythmCellGrid();
+  populateSightRangeSelects();
+
+  if (selectedRepertoireIds.size === 0) {
+    selectedRepertoireIds = new Set(getRepertoireList().map(p => p.id));
+  }
+  if (selectedMarcheIds.size === 0) {
+    selectedMarcheIds = new Set(getMarchesList().map(p => p.id));
   }
 }
 
-function saveAccountsStore(store) {
-  try {
-    localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(store));
-  } catch (_) {}
+function populateProgFilters() {
+  const fillSel = (id, values, allLabel = "Tous") => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    const prev = sel.value || "ALL";
+    const uniq = Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b, "fr"));
+    sel.innerHTML = `<option value="ALL">${allLabel}</option>`;
+    uniq.forEach(v => {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      sel.appendChild(opt);
+    });
+    if (uniq.includes(prev)) sel.value = prev;
+  };
+
+  const repList = getRepertoireList();
+  const allCatalog = getAllCatalogProgressions();
+  fillSel("progFilterComposer", repList.map(p => p.composer), "Tous les compositeurs");
+  fillSel("progFilterStyle", repList.map(p => p.style), "Tous les styles");
+  fillSel("progFilterWork", repList.map(p => p.work), "Toutes les œuvres");
+  fillSel("repModalComposer", allCatalog.map(p => p.composer), "Tous les compositeurs / types");
+  fillSel("repModalStyle", allCatalog.map(p => p.style), "Tous les styles");
+  updateRepertoireCountIndicators();
 }
 
-function getActivePrefsStorageKey() {
-  return currentUser ? `${PREFS_KEY}_user_${currentUser.key}` : PREFS_KEY;
+function applyQualityPreset(target, preset) {
+  const cls = target === "single" ? "single-qual-cb" : target === "prog" ? "prog-qual-cb" : "arp-qual-cb";
+  const cbs = document.querySelectorAll(`.${cls}`);
+  const qualMap = new Map((typeof CHORD_QUALITIES !== "undefined" ? CHORD_QUALITIES : []).map(q => [q.id, q]));
+  cbs.forEach(cb => {
+    const q = qualMap.get(cb.value);
+    if (preset === "all") cb.checked = true;
+    else if (preset === "triads") cb.checked = q ? q.intervals.length <= 3 : false;
+    else if (preset === "dom_alt") {
+      cb.checked = cb.value.startsWith("dom") || cb.value === "dim7" || cb.value === "hdim7" || cb.value === "aug";
+    }
+  });
 }
 
-function collectCurrentPrefs() {
+function applyStepPreset(target, preset) {
+  const cls = target === "mel" ? "mel-step-cb" : "sight-step-cb";
+  document.querySelectorAll(`.${cls}`).forEach(cb => {
+    const s = Number(cb.value);
+    if (preset === "conjoint") cb.checked = s <= 2;
+    else if (preset === "common") cb.checked = s <= 7;
+    else cb.checked = true;
+  });
+}
+
+function applyIntervalPreset(preset) {
+  const map = new Map((typeof INTERVAL_CATALOG !== "undefined" ? INTERVAL_CATALOG : []).map(i => [i.id, i]));
+  document.querySelectorAll(".interval-cb").forEach(cb => {
+    const iv = map.get(cb.value);
+    cb.checked = preset === "all" ? true : (iv ? iv.semitones <= 12 : true);
+  });
+}
+
+function applyRhythmPreset(preset) {
+  const map = new Map((typeof RHYTHM_CELLS !== "undefined" ? RHYTHM_CELLS : []).map(c => [c.id, c]));
+  document.querySelectorAll(".rhythm-cell-cb").forEach(cb => {
+    const c = map.get(cb.value);
+    if (!c) return;
+    if (preset === "all") {
+      cb.checked = true;
+    } else if (preset === "simple") {
+      cb.checked = Boolean(c.defaultChecked);
+    } else if (preset === "moderate") {
+      const has16th = Array.isArray(c.items) && c.items.some(it => it.d <= 0.25);
+      cb.checked = !has16th;
+    } else if (preset === "sixteenths") {
+      const has16th = Array.isArray(c.items) && c.items.some(it => it.d <= 0.25);
+      cb.checked = Boolean(c.defaultChecked) || has16th;
+    }
+  });
+}
+
+/* =========================================================================
+   APPARENCE, AUDIO & PERSISTANCE DES PRÉFÉRENCES
+   ========================================================================= */
+function applyAppearance({ theme, accent, font, staff } = {}) {
+  const root = document.documentElement;
+  if (theme) root.dataset.theme = theme;
+  if (accent) root.dataset.accent = accent;
+  if (font) root.dataset.font = font;
+  if (staff) root.dataset.staff = staff;
+
+  const activeTheme = root.dataset.theme || "ivory";
+  const activeAccent = root.dataset.accent || "gold";
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme && THEME_BAR_COLORS[activeTheme]) {
+    metaTheme.setAttribute("content", THEME_BAR_COLORS[activeTheme]);
+  }
+
+  document.querySelectorAll("[data-set-theme]").forEach(btn => {
+    const on = btn.dataset.setTheme === activeTheme;
+    btn.classList.toggle("btn-accent", on);
+    btn.classList.toggle("btn-soft", !on);
+  });
+  document.querySelectorAll("[data-set-accent]").forEach(btn => {
+    const on = btn.dataset.setAccent === activeAccent;
+    btn.classList.toggle("btn-accent", on);
+    btn.classList.toggle("btn-soft", !on);
+  });
+
+  const fontSel = document.getElementById("uiFontSelect");
+  if (fontSel && root.dataset.font) fontSel.value = root.dataset.font;
+  const staffSel = document.getElementById("uiStaffSizeSelect");
+  if (staffSel && root.dataset.staff) staffSel.value = root.dataset.staff;
+
+  if (currentView !== "home" && typeof renderMainStaff === "function") {
+    renderMainStaff();
+  }
+}
+
+function updateAudioSlidersUI() {
+  const vol = Number(document.getElementById("volRange")?.value) || 1.35;
+  const rev = Number(document.getElementById("revRange")?.value);
+  const revVal = Number.isFinite(rev) ? rev : 0.15;
+  const a4 = getA4Freq();
+  const preamp = Number(document.getElementById("preampRange")?.value) || 8;
+  const thresh = Number(document.getElementById("threshRange")?.value) || 0.03;
+  const melBpm = Number(document.getElementById("melodyTempoRange")?.value) || 84;
+  const sightBpm = Number(document.getElementById("sightBpmRange")?.value) || 72;
+  const vocalTol = Number(document.getElementById("vocalTolRange")?.value) || 70;
+
+  const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  setText("volLabel", `${Math.round(vol * 100)} %`);
+  setText("revLabel", `${Math.round(revVal * 100)} %`);
+  setText("a4Label", String(a4));
+  setText("preampLabel", `×${preamp}`);
+  const threshPct = rmsToPct(thresh);
+  setText("threshLabel", `${threshPct} %`);
+  setText("drawerThreshText", `Seuil : ${threshPct} %`);
+  setText("melodyTempoLabel", `${melBpm} BPM`);
+  setText("sightBpmLabel", `${sightBpm} BPM`);
+  setText("vocalTolLabel", `±${vocalTol} cents`);
+  setText("vocalToleranceLabel", `Voix (±${vocalTol} c)`);
+
+  const marker = document.getElementById("drawerThreshMarker");
+  if (marker) marker.style.left = `${Math.min(100, Math.max(0, threshPct))}%`;
+
+  if (audioCtx) {
+    if (masterGainNode) masterGainNode.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.02);
+    if (pianoReverbWet) pianoReverbWet.gain.setTargetAtTime(revVal, audioCtx.currentTime, 0.02);
+    if (preampGainNode) preampGainNode.gain.setTargetAtTime(preamp, audioCtx.currentTime, 0.02);
+  }
+}
+
+function captureExerciseSettingsSnapshot(mode) {
+  const val = id => document.getElementById(id)?.value;
+  const chk = id => Boolean(document.getElementById(id)?.checked);
+  const checkedVals = cls => Array.from(document.querySelectorAll(`.${cls}:checked`)).map(c => c.value);
+
+  const snap = {
+    mode,
+    keySelect: val("keySelect") || "random"
+  };
+
+  if (mode === "single_chord") {
+    snap.singleInvs = checkedVals("single-inv-cb");
+    snap.singleQuals = checkedVals("single-qual-cb");
+    snap.singleAutoNext = chk("singleAutoNextToggle");
+  } else if (mode === "progression") {
+    snap.progSource = val("progSourceSelect") || "random";
+    snap.progLength = val("progLengthSelect") || "4";
+    snap.progInvs = checkedVals("prog-inv-cb");
+    snap.progQuals = checkedVals("prog-qual-cb");
+    snap.progFilterComposer = val("progFilterComposer") || "ALL";
+    snap.progFilterStyle = val("progFilterStyle") || "ALL";
+    snap.progFilterWork = val("progFilterWork") || "ALL";
+    snap.selectedRepertoireIds = Array.from(selectedRepertoireIds);
+    snap.selectedMarcheIds = Array.from(selectedMarcheIds);
+  } else if (mode === "melody") {
+    snap.melodyVoiceMode = val("melodyVoiceModeSelect") || "1";
+    snap.melodyLength = val("melodyLengthSelect") || "5";
+    snap.melodyAmbitus = val("melodyAmbitusSelect") || "12";
+    snap.melodyChromatic = val("melodyChromaticSelect") || "diatonic";
+    snap.melodySteps = checkedVals("mel-step-cb");
+    snap.melody2VLength = val("melody2VLengthSelect") || "6";
+    snap.melodyTempo = val("melodyTempoRange") || "84";
+  } else if (mode === "interval") {
+    snap.intervalSubmode = val("intervalSubmodeSelect") || "piano";
+    snap.intervalDir = val("intervalDirSelect") || "asc";
+    snap.vocalTol = val("vocalTolRange") || "70";
+    snap.intervals = checkedVals("interval-cb");
+    snap.intervalAutoNext = chk("intervalAutoNextToggle");
+  } else if (mode === "sight_singing") {
+    snap.sightRhythmMode = val("sightRhythmModeSelect") || "free";
+    snap.sightMeter = val("sightMeterSelect") || "4/4";
+    snap.sightRhythmCells = checkedVals("rhythm-cell-cb");
+    snap.sightBpm = val("sightBpmRange") || "72";
+    snap.sightMetronomeClick = chk("sightMetronomeClickToggle");
+    snap.sightLength = val("sightLengthSelect") || "8";
+    snap.sightClef = val("sightClefSelect") || "treble";
+    snap.sightInternal = val("sightInternalSelect") || "1";
+    snap.sightChromatic = val("sightChromaticSelect") || "diatonic";
+    snap.sightMinNote = val("sightMinNoteSelect") || "auto";
+    snap.sightMaxNote = val("sightMaxNoteSelect") || "auto";
+    snap.sightSteps = checkedVals("sight-step-cb");
+    snap.sightWithLyrics = chk("sightWithLyricsToggle");
+    snap.sightCustomLyrics = document.getElementById("sightCustomLyricsInput")?.value || "";
+  } else if (mode === "faults") {
+    snap.faultSubmode = val("faultSubmodeSelect") || "melody";
+    snap.faultCount = val("faultCountSelect") || "2";
+    snap.faultDiff = val("faultDiffSelect") || "moderate";
+  } else if (mode === "chord_arpeggio") {
+    snap.arpDisplay = val("arpDisplaySelect") || "notes";
+    snap.arpOrder = val("arpOrderSelect") || "asc";
+    snap.arpInvs = checkedVals("arp-inv-cb");
+    snap.arpQuals = checkedVals("arp-qual-cb");
+    snap.arpAutoNext = chk("arpAutoNextToggle");
+  }
+  return snap;
+}
+
+function applyExerciseSettingsSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && v !== undefined && v !== null) el.value = String(v);
+  };
+  const setChk = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && typeof v === "boolean") el.checked = v;
+  };
+  const setChecks = (cls, arr) => {
+    if (!Array.isArray(arr) || !arr.length) return;
+    const set = new Set(arr.map(String));
+    document.querySelectorAll(`.${cls}`).forEach(cb => { cb.checked = set.has(cb.value); });
+  };
+
+  setVal("keySelect", snap.keySelect);
+
+  if (snap.singleInvs) setChecks("single-inv-cb", snap.singleInvs);
+  if (snap.singleQuals) setChecks("single-qual-cb", snap.singleQuals);
+  setChk("singleAutoNextToggle", snap.singleAutoNext);
+
+  if (snap.progSource) {
+    setVal("progSourceSelect", snap.progSource);
+    syncProgSourceUI(snap.progSource);
+  }
+  setVal("progLengthSelect", snap.progLength);
+  if (snap.progInvs) setChecks("prog-inv-cb", snap.progInvs);
+  if (snap.progQuals) setChecks("prog-qual-cb", snap.progQuals);
+  setVal("progFilterComposer", snap.progFilterComposer);
+  setVal("progFilterStyle", snap.progFilterStyle);
+  setVal("progFilterWork", snap.progFilterWork);
+  if (Array.isArray(snap.selectedRepertoireIds)) {
+    const valid = new Set(getRepertoireList().map(r => r.id));
+    const ok = snap.selectedRepertoireIds.filter(id => valid.has(id));
+    if (ok.length) selectedRepertoireIds = new Set(ok);
+  }
+  if (Array.isArray(snap.selectedMarcheIds)) {
+    const validM = new Set(getMarchesList().map(r => r.id));
+    const okM = snap.selectedMarcheIds.filter(id => validM.has(id));
+    if (okM.length) selectedMarcheIds = new Set(okM);
+  }
+  updateRepertoireCountIndicators();
+
+  if (snap.melodyVoiceMode) {
+    setVal("melodyVoiceModeSelect", snap.melodyVoiceMode);
+    syncMelodyVoiceModeUI();
+  }
+  setVal("melodyLengthSelect", snap.melodyLength);
+  setVal("melodyAmbitusSelect", snap.melodyAmbitus);
+  setVal("melodyChromaticSelect", snap.melodyChromatic);
+  if (snap.melodySteps) setChecks("mel-step-cb", snap.melodySteps);
+  setVal("melody2VLengthSelect", snap.melody2VLength);
+  setVal("melodyTempoRange", snap.melodyTempo);
+
+  if (snap.intervalSubmode) {
+    setVal("intervalSubmodeSelect", snap.intervalSubmode);
+    intervalSubmode = snap.intervalSubmode === "voice" ? "voice" : "piano";
+  }
+  setVal("intervalDirSelect", snap.intervalDir);
+  setVal("vocalTolRange", snap.vocalTol);
+  if (snap.intervals) setChecks("interval-cb", snap.intervals);
+  setChk("intervalAutoNextToggle", snap.intervalAutoNext);
+
+  if (snap.sightMeter) setVal("sightMeterSelect", snap.sightMeter);
+  if (snap.sightRhythmCells) rebuildSightRhythmCellGrid(snap.sightRhythmCells);
+  else if (snap.sightMeter) rebuildSightRhythmCellGrid();
+  if (snap.sightRhythmMode) {
+    setVal("sightRhythmModeSelect", snap.sightRhythmMode);
+    syncSightRhythmUI();
+  }
+  setVal("sightBpmRange", snap.sightBpm);
+  setChk("sightMetronomeClickToggle", snap.sightMetronomeClick);
+  setVal("sightLengthSelect", snap.sightLength);
+  setVal("sightClefSelect", snap.sightClef);
+  setVal("sightInternalSelect", snap.sightInternal);
+  setVal("sightChromaticSelect", snap.sightChromatic);
+  setVal("sightMinNoteSelect", snap.sightMinNote);
+  setVal("sightMaxNoteSelect", snap.sightMaxNote);
+  if (snap.sightSteps) setChecks("sight-step-cb", snap.sightSteps);
+  if (typeof snap.sightWithLyrics === "boolean") {
+    setChk("sightWithLyricsToggle", snap.sightWithLyrics);
+    sightWithLyrics = snap.sightWithLyrics;
+  }
+  if (typeof snap.sightCustomLyrics === "string") {
+    const inp = document.getElementById("sightCustomLyricsInput");
+    if (inp) inp.value = snap.sightCustomLyrics;
+  }
+
+  setVal("faultSubmodeSelect", snap.faultSubmode);
+  setVal("faultCountSelect", snap.faultCount);
+  setVal("faultDiffSelect", snap.faultDiff);
+
+  setVal("arpDisplaySelect", snap.arpDisplay);
+  setVal("arpOrderSelect", snap.arpOrder);
+  if (snap.arpInvs) setChecks("arp-inv-cb", snap.arpInvs);
+  if (snap.arpQuals) setChecks("arp-qual-cb", snap.arpQuals);
+  setChk("arpAutoNextToggle", snap.arpAutoNext);
+
+  updateAudioSlidersUI();
+}
+
+function collectAllPrefsObject() {
   const root = document.documentElement;
   return {
     theme: root.dataset.theme || "ivory",
     accent: root.dataset.accent || "gold",
     font: root.dataset.font || "sans",
-    staffSize: root.dataset.staff || "normal",
-    keyId: document.getElementById("keySelect").value,
-    instrument: document.getElementById("instrumentSelect") ? document.getElementById("instrumentSelect").value : "piano",
-    vol: document.getElementById("volRange").value,
-    rev: document.getElementById("revRange").value,
-    a4: document.getElementById("a4Input").value,
-    preamp: document.getElementById("preampRange").value,
-    thresh: document.getElementById("threshRange").value,
-    vocalTol: document.getElementById("vocalTolRange").value,
-    autoListen: document.getElementById("autoListenToggle").checked,
-    sightClef: document.getElementById("sightClefSelect").value,
-    sightInternal: document.getElementById("sightInternalSelect").value,
-    sightMinNote: document.getElementById("sightMinNoteSelect").value,
-    sightMaxNote: document.getElementById("sightMaxNoteSelect").value,
-    sightRhythmMode: document.getElementById("sightRhythmModeSelect").value,
-    sightMeter: document.getElementById("sightMeterSelect").value,
-    sightBpm: document.getElementById("sightBpmRange").value,
-    sightRhythmCells: Array.from(document.querySelectorAll(".rhythm-cell-cb:checked")).map(c => c.value),
-    sightMetronomeClick: document.getElementById("sightMetronomeClickToggle").checked,
-    sightWithLyrics,
-    intervalSubmode,
-    arpDisplay: document.getElementById("arpDisplaySelect").value,
-    arpOrder: document.getElementById("arpOrderSelect").value,
-    progSource: document.getElementById("progSourceSelect").value,
+    staff: root.dataset.staff || "normal",
+    instrument: getSelectedInstrument(),
+    vol: Number(document.getElementById("volRange")?.value) || 1.35,
+    rev: Number(document.getElementById("revRange")?.value) || 0.15,
+    a4: getA4Freq(),
+    preamp: Number(document.getElementById("preampRange")?.value) || 8,
+    thresh: Number(document.getElementById("threshRange")?.value) || 0.03,
+    autoListen: Boolean(document.getElementById("autoListenToggle")?.checked),
+    keySelect: document.getElementById("keySelect")?.value || "random",
+    progSource: document.getElementById("progSourceSelect")?.value || "random",
     selectedRepertoireIds: Array.from(selectedRepertoireIds),
-    programs: currentUser ? userPrograms : []
+    selectedMarcheIds: Array.from(selectedMarcheIds),
+    intervalSubmode,
+    sightWithLyrics,
+    vocalTol: Number(document.getElementById("vocalTolRange")?.value) || 70,
+    melodyTempo: Number(document.getElementById("melodyTempoRange")?.value) || 84,
+    sightBpm: Number(document.getElementById("sightBpmRange")?.value) || 72,
+    sightMeter: document.getElementById("sightMeterSelect")?.value || "4/4",
+    sightRhythmMode: document.getElementById("sightRhythmModeSelect")?.value || "free",
+    sightMetronomeClick: Boolean(document.getElementById("sightMetronomeClickToggle")?.checked),
+    programs: userPrograms
   };
 }
 
-function applyPrefsObject(p) {
+function applyAllPrefsObject(p) {
   if (!p || typeof p !== "object") return;
-  isApplyingRemoteState = true;
-  try {
-    applyAppearance(p.theme || "ivory", p.accent || "gold", p.font || "sans", p.staffSize || "normal");
-    if (p.keyId) document.getElementById("keySelect").value = p.keyId;
-    if (p.instrument && document.getElementById("instrumentSelect")) {
-      document.getElementById("instrumentSelect").value = p.instrument;
-    }
-    if (p.vol) document.getElementById("volRange").value = p.vol;
-    if (p.rev !== undefined) document.getElementById("revRange").value = p.rev;
-    if (p.a4) document.getElementById("a4Input").value = p.a4;
-    if (p.preamp) document.getElementById("preampRange").value = p.preamp;
-    if (p.thresh) document.getElementById("threshRange").value = p.thresh;
-    if (p.vocalTol) document.getElementById("vocalTolRange").value = p.vocalTol;
-    if (typeof p.autoListen === "boolean") document.getElementById("autoListenToggle").checked = p.autoListen;
-    if (p.sightClef) document.getElementById("sightClefSelect").value = p.sightClef;
-    if (p.sightInternal) document.getElementById("sightInternalSelect").value = p.sightInternal;
-    if (p.sightMinNote !== undefined) document.getElementById("sightMinNoteSelect").value = p.sightMinNote;
-    if (p.sightMaxNote !== undefined) document.getElementById("sightMaxNoteSelect").value = p.sightMaxNote;
-    if (p.sightRhythmMode) {
-      document.getElementById("sightRhythmModeSelect").value = p.sightRhythmMode;
-      syncSightRhythmUI(p.sightRhythmMode);
-    }
-    if (p.sightMeter) {
-      document.getElementById("sightMeterSelect").value = p.sightMeter;
-      syncRhythmCellGridVisibility();
-    }
-    if (p.sightBpm) {
-      document.getElementById("sightBpmRange").value = p.sightBpm;
-      document.getElementById("sightBpmLabel").textContent = `${p.sightBpm} BPM`;
-    }
-    if (Array.isArray(p.sightRhythmCells) && p.sightRhythmCells.length) {
-      document.querySelectorAll(".rhythm-cell-cb").forEach(cb => {
-        cb.checked = p.sightRhythmCells.includes(cb.value);
-      });
-    }
-    if (typeof p.sightMetronomeClick === "boolean") document.getElementById("sightMetronomeClickToggle").checked = p.sightMetronomeClick;
-    if (typeof p.sightWithLyrics === "boolean") {
-      sightWithLyrics = p.sightWithLyrics;
-      document.getElementById("sightWithLyricsToggle").checked = p.sightWithLyrics;
-    }
-    if (p.intervalSubmode === "voice" || p.intervalSubmode === "piano") {
-      intervalSubmode = p.intervalSubmode;
-      document.getElementById("intervalSubmodeSelect").value = p.intervalSubmode;
-    }
-    if (p.arpDisplay) document.getElementById("arpDisplaySelect").value = p.arpDisplay;
-    if (p.arpOrder) document.getElementById("arpOrderSelect").value = p.arpOrder;
-    if (Array.isArray(p.selectedRepertoireIds)) {
-      const validSet = new Set(REPERTOIRE_PROGRESSIONS.map(r => r.id));
-      const restored = p.selectedRepertoireIds.filter(id => validSet.has(id));
-      if (restored.length > 0) selectedRepertoireIds = new Set(restored);
-    }
-    if (p.progSource) {
-      document.getElementById("progSourceSelect").value = p.progSource;
-      syncProgSourceUI(p.progSource);
-    }
-    if (currentUser) {
-      userPrograms = Array.isArray(p.programs) ? p.programs : [];
-    } else {
-      userPrograms = [];
-    }
-  } finally {
-    isApplyingRemoteState = false;
-  }
-}
-
-function applyScoresObject(saved) {
-  if (typeof scores === "undefined") return;
-  Object.keys(scores).forEach(k => {
-    if (saved && saved[k] && typeof saved[k].ok === "number" && typeof saved[k].total === "number") {
-      scores[k] = { ok: saved[k].ok, total: saved[k].total };
-    } else {
-      scores[k] = { ok: 0, total: 0 };
-    }
+  applyAppearance({
+    theme: p.theme || "ivory",
+    accent: p.accent || "gold",
+    font: p.font || "sans",
+    staff: p.staff || "normal"
   });
-}
 
-function notifyCloudSyncIssue(msg) {
-  const now = Date.now();
-  if (typeof showToast === "function" && now - lastCloudErrorToastAt > 25000) {
-    lastCloudErrorToastAt = now;
-    showToast(msg, "warn");
-  }
-}
-
-function scheduleCloudSave(immediate = false) {
-  if (isApplyingRemoteState || !isCloudEnabled() || !currentUser || currentUser.mode !== "cloud" || !currentUser.token) return;
-  cloudSyncDirty = true;
-
-  const doSync = () => {
-    cloudSaveTimer = null;
-    if (!currentUser || !currentUser.token) return;
-    const prefsPayload = collectCurrentPrefs();
-    const scoresPayload = typeof scores !== "undefined" ? JSON.parse(JSON.stringify(scores)) : {};
-    callCloudRpc("save_user_state", {
-      p_token: currentUser.token,
-      p_prefs: prefsPayload,
-      p_scores: scoresPayload
-    }).then(res => {
-      if (res && res.ok) {
-        const wasOffline = cloudSyncOffline;
-        cloudSyncOffline = false;
-        cloudSyncDirty = false;
-        if (wasOffline && typeof showToast === "function") {
-          showToast("Connexion rétablie : données synchronisées.", "ok");
-        }
-      } else if (res && res.error === "payload_too_large") {
-        cloudSyncDirty = false;
-        notifyCloudSyncIssue("Sauvegarde trop volumineuse pour le serveur (limite 150 Ko) : sauvegarde locale uniquement.");
-      } else if (res && res.error === "session_expired") {
-        cloudSyncDirty = false;
-        try { localStorage.removeItem(CLOUD_TOKEN_STORAGE_KEY); } catch (_) {}
-        notifyCloudSyncIssue("Session expirée : reconnectez-vous pour synchroniser vos données en ligne.");
-      } else {
-        cloudSyncOffline = true;
-        notifyCloudSyncIssue("Hors-ligne : sauvegarde locale uniquement.");
-      }
-    }).catch(() => {
-      cloudSyncOffline = true;
-      notifyCloudSyncIssue("Hors-ligne : sauvegarde locale uniquement.");
-    });
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && v !== undefined && v !== null) el.value = String(v);
   };
+  const setChk = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && typeof v === "boolean") el.checked = v;
+  };
+
+  setVal("instrumentSelect", p.instrument === "strings" ? "strings" : "piano");
+  setVal("volRange", p.vol);
+  setVal("revRange", p.rev);
+  setVal("a4Input", p.a4);
+  setVal("preampRange", p.preamp);
+  setVal("threshRange", p.thresh);
+  setChk("autoListenToggle", p.autoListen);
+  setVal("keySelect", p.keySelect);
+  setVal("vocalTolRange", p.vocalTol);
+  setVal("melodyTempoRange", p.melodyTempo);
+  setVal("sightBpmRange", p.sightBpm);
+  if (p.sightMeter) {
+    setVal("sightMeterSelect", p.sightMeter);
+    rebuildSightRhythmCellGrid();
+  }
+  if (p.sightRhythmMode) {
+    setVal("sightRhythmModeSelect", p.sightRhythmMode);
+    syncSightRhythmUI();
+  }
+  setChk("sightMetronomeClickToggle", p.sightMetronomeClick);
+
+  if (p.intervalSubmode === "voice" || p.intervalSubmode === "piano") {
+    intervalSubmode = p.intervalSubmode;
+    setVal("intervalSubmodeSelect", intervalSubmode);
+  }
+  if (typeof p.sightWithLyrics === "boolean") {
+    sightWithLyrics = p.sightWithLyrics;
+    setChk("sightWithLyricsToggle", sightWithLyrics);
+  }
+
+  if (Array.isArray(p.selectedRepertoireIds)) {
+    const validSet = new Set(getRepertoireList().map(r => r.id));
+    const restored = p.selectedRepertoireIds.filter(id => validSet.has(id));
+    if (restored.length > 0) selectedRepertoireIds = new Set(restored);
+  }
+  if (Array.isArray(p.selectedMarcheIds)) {
+    const validMarches = new Set(getMarchesList().map(r => r.id));
+    const restoredM = p.selectedMarcheIds.filter(id => validMarches.has(id));
+    if (restoredM.length > 0) selectedMarcheIds = new Set(restoredM);
+  }
+  if (p.progSource) {
+    setVal("progSourceSelect", p.progSource);
+    syncProgSourceUI(p.progSource);
+  }
+
+  if (Array.isArray(p.programs)) {
+    userPrograms = p.programs;
+  }
+
+  updateAudioSlidersUI();
+  updateRepertoireCountIndicators();
+}
+
+function savePrefs() {
+  const prefs = collectAllPrefsObject();
+  safeStorageSet(STORAGE_KEYS.guestPrefs, JSON.stringify(prefs));
+
+  if (currentUser) {
+    if (isCloudEnabled()) {
+      scheduleCloudStateSave();
+    } else {
+      const db = loadLocalUsersDB();
+      const key = currentUser.username.toLowerCase();
+      if (db[key]) {
+        db[key].prefs = prefs;
+        db[key].scores = JSON.parse(JSON.stringify(scores));
+        saveLocalUsersDB(db);
+      }
+    }
+  }
+}
+
+function loadPrefs() {
+  if (currentUser && !isCloudEnabled()) {
+    const db = loadLocalUsersDB();
+    const rec = db[currentUser.username.toLowerCase()];
+    if (rec && rec.prefs) {
+      applyAllPrefsObject(rec.prefs);
+      if (rec.scores) restoreScoresObject(rec.scores);
+      return;
+    }
+  }
+  const raw = safeStorageGet(STORAGE_KEYS.guestPrefs);
+  if (raw) {
+    try {
+      applyAllPrefsObject(JSON.parse(raw));
+      return;
+    } catch (_) {}
+  }
+  applyAppearance({ theme: "ivory", accent: "gold", font: "sans", staff: "normal" });
+  updateAudioSlidersUI();
+}
+
+function restoreScoresObject(src) {
+  if (!src || typeof src !== "object") return;
+  for (const k of Object.keys(scores)) {
+    if (src[k] && typeof src[k].ok === "number" && typeof src[k].total === "number") {
+      scores[k].ok = src[k].ok;
+      scores[k].total = src[k].total;
+    }
+  }
+}
+
+/* =========================================================================
+   COMPTES UTILISATEURS (SUPABASE CLOUD OU STOCKAGE LOCAL AUTOMATIQUE)
+   ========================================================================= */
+function isCloudEnabled() {
+  return Boolean(
+    CLOUD_CONFIG.supabaseUrl &&
+    CLOUD_CONFIG.supabaseAnonKey &&
+    !CLOUD_CONFIG.supabaseUrl.includes("TON-PROJET")
+  );
+}
+
+async function callSupabaseRpc(fnName, payload) {
+  const url = `${CLOUD_CONFIG.supabaseUrl.replace(/\/+$/, "")}/rest/v1/rpc/${fnName}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: CLOUD_CONFIG.supabaseAnonKey,
+      Authorization: `Bearer ${CLOUD_CONFIG.supabaseAnonKey}`
+    },
+    body: JSON.stringify(payload || {})
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+function loadLocalUsersDB() {
+  try {
+    return JSON.parse(safeStorageGet(STORAGE_KEYS.localUsers) || "{}") || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveLocalUsersDB(db) {
+  safeStorageSet(STORAGE_KEYS.localUsers, JSON.stringify(db));
+}
+
+async function hashPasswordLocal(str) {
+  if (window.crypto && window.crypto.subtle) {
+    const data = new TextEncoder().encode(`atelier_salt::${str}`);
+    const digest = await window.crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `f_${(h >>> 0).toString(16)}`;
+}
+
+function scheduleCloudStateSave() {
+  if (!isCloudEnabled() || !currentUser || !currentUser.token) return;
   if (cloudSaveTimer) clearTimeout(cloudSaveTimer);
-  if (immediate) doSync();
-  else cloudSaveTimer = setTimeout(doSync, 650);
-}
-
-function saveUserScores(immediateCloud = false) {
-  if (!currentUser || typeof scores === "undefined") return;
-  if (currentUser.mode === "cloud") {
-    scheduleCloudSave(immediateCloud);
-    return;
-  }
-  const store = loadAccountsStore();
-  if (!store[currentUser.key]) return;
-  store[currentUser.key].scores = JSON.parse(JSON.stringify(scores));
-  saveAccountsStore(store);
-}
-
-function loadLocalUserScores() {
-  if (typeof scores === "undefined") return;
-  if (!currentUser) {
-    applyScoresObject(null);
-    return;
-  }
-  const store = loadAccountsStore();
-  applyScoresObject(store[currentUser.key]?.scores || null);
+  cloudSaveTimer = setTimeout(async () => {
+    cloudSaveTimer = null;
+    try {
+      const resp = await callSupabaseRpc("save_user_state", {
+        p_token: currentUser.token,
+        p_prefs: collectAllPrefsObject(),
+        p_scores: scores
+      });
+      if (resp && resp.ok === false && resp.error === "session_expired") {
+        showToast("Session expirée : reconnectez-vous.", "err");
+      }
+    } catch (_) {
+      showToast("Hors-ligne : sauvegarde locale uniquement.", "info");
+    }
+  }, 650);
 }
 
 async function restoreAuthSession() {
   if (isCloudEnabled()) {
-    let token = null;
-    try { token = localStorage.getItem(CLOUD_TOKEN_STORAGE_KEY); } catch (_) {}
+    const token = safeStorageGet(STORAGE_KEYS.cloudToken);
     if (!token) return;
     try {
-      const res = await callCloudRpc("get_session_profile", { p_token: token });
-      if (res && res.ok && res.username) {
-        currentUser = {
-          key: res.username.toLowerCase(),
-          username: res.username,
-          createdAt: res.created_at || null,
-          mode: "cloud",
-          token
-        };
-        cloudSyncOffline = false;
-        if (res.prefs && Object.keys(res.prefs).length > 0) applyPrefsObject(res.prefs);
-        else userPrograms = [];
-        applyScoresObject(res.scores || null);
-        updateAudioSlidersUI();
-        updateAccountUI();
-        renderHomePrograms();
-        updateExerciseHeader();
-        if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
+      const resp = await callSupabaseRpc("get_session_profile", { p_token: token });
+      if (resp && resp.ok) {
+        currentUser = { username: resp.username, createdAt: resp.created_at, token };
+        if (resp.prefs) applyAllPrefsObject(resp.prefs);
+        if (resp.scores) restoreScoresObject(resp.scores);
       } else {
-        try { localStorage.removeItem(CLOUD_TOKEN_STORAGE_KEY); } catch (_) {}
+        safeStorageRemove(STORAGE_KEYS.cloudToken);
       }
     } catch (_) {
-      notifyCloudSyncIssue("Hors-ligne : impossible de synchroniser le compte pour le moment.");
+      // Hors-ligne : reste en mode invité / cache local
     }
     return;
   }
 
-  try {
-    const key = localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!key) return;
-    const store = loadAccountsStore();
-    if (store[key]) {
-      currentUser = {
-        key,
-        username: store[key].username,
-        createdAt: store[key].createdAt || null,
-        mode: "local"
-      };
-      loadLocalUserScores();
-    } else {
-      localStorage.removeItem(SESSION_STORAGE_KEY);
-    }
-  } catch (_) {}
+  const savedUserKey = safeStorageGet(STORAGE_KEYS.localSession);
+  if (!savedUserKey) return;
+  const db = loadLocalUsersDB();
+  const rec = db[savedUserKey];
+  if (rec) {
+    currentUser = { username: rec.username, createdAt: rec.createdAt };
+    if (rec.prefs) applyAllPrefsObject(rec.prefs);
+    if (rec.scores) restoreScoresObject(rec.scores);
+  }
 }
 
 function updateAccountUI() {
   const lbl = document.getElementById("navAccountLabel");
-  const btn = document.getElementById("navAccountBtn");
   if (lbl) lbl.textContent = currentUser ? currentUser.username : "Connexion";
-  if (btn) {
-    btn.classList.toggle("badge-accent", Boolean(currentUser));
-    btn.classList.toggle("btn-soft", !currentUser);
-  }
-}
 
-function setAuthError(msg) {
-  const box = document.getElementById("authErrorBox");
-  if (!box) return;
-  if (!msg) {
-    box.textContent = "";
-    box.classList.add("hidden");
+  const guestView = document.getElementById("authGuestView");
+  const profView = document.getElementById("authProfileView");
+  const modalTitle = document.getElementById("authModalTitle");
+
+  if (currentUser) {
+    if (guestView) guestView.classList.add("hidden");
+    if (profView) profView.classList.remove("hidden");
+    if (modalTitle) modalTitle.textContent = "Mon compte";
+    const uEl = document.getElementById("authProfileUsername");
+    const cEl = document.getElementById("authProfileCreatedAt");
+    if (uEl) uEl.textContent = currentUser.username;
+    if (cEl) {
+      const dt = currentUser.createdAt ? new Date(currentUser.createdAt).toLocaleDateString("fr-FR") : "";
+      cEl.textContent = dt ? `Compte créé le ${dt}` : "Compte actif";
+    }
+    renderProfileScoresGrid();
   } else {
-    box.textContent = msg;
-    box.classList.remove("hidden");
+    if (guestView) guestView.classList.remove("hidden");
+    if (profView) profView.classList.add("hidden");
+    if (modalTitle) modalTitle.textContent = authModalMode === "register" ? "Créer un compte" : "Connexion";
   }
 }
 
-function setAuthModalMode(mode) {
-  authModalMode = mode === "register" ? "register" : "login";
-  const isReg = authModalMode === "register";
-  document.getElementById("authTabLogin").className = `py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer ${isReg ? "btn-soft" : "btn-accent"}`;
-  document.getElementById("authTabRegister").className = `py-2 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer ${isReg ? "btn-accent" : "btn-soft"}`;
-  document.getElementById("authPasswordConfirmWrap").classList.toggle("hidden", !isReg);
-  document.getElementById("authPasswordConfirmInput").required = isReg;
-  document.getElementById("authNoRecoveryNotice").classList.toggle("hidden", !isReg);
-  document.getElementById("authSubmitBtn").textContent = isReg ? "Créer mon compte" : "Se connecter";
-  setAuthError("");
-}
-
-function renderAuthProfileScores() {
+function renderProfileScoresGrid() {
   const grid = document.getElementById("authProfileScoresGrid");
-  if (!grid || typeof scores === "undefined") return;
+  if (!grid) return;
   grid.innerHTML = "";
-  Object.keys(VIEW_META).forEach(k => {
-    const sc = scores[k] || { ok: 0, total: 0 };
+  Object.entries(WORKSHOP_META).forEach(([id, meta]) => {
+    const sc = scores[id] || { ok: 0, total: 0 };
+    const pct = sc.total > 0 ? Math.round((sc.ok / sc.total) * 100) : 0;
     const row = document.createElement("div");
-    row.className = "theme-card-alt rounded-xl px-3 py-1.5 flex items-center justify-between gap-2";
-    row.innerHTML = `<span class="truncate">${escapeHtml(VIEW_META[k].title)}</span><span class="font-mono font-semibold shrink-0">${sc.ok} / ${sc.total}</span>`;
+    row.className = "theme-card-alt rounded-xl px-3 py-2 flex items-center justify-between gap-2";
+    row.innerHTML = `
+      <span class="font-medium truncate">${escapeHtml(meta.label)}</span>
+      <span class="font-mono font-semibold shrink-0">${sc.ok} / ${sc.total}${sc.total ? ` (${pct} %)` : ""}</span>
+    `;
     grid.appendChild(row);
   });
 }
 
-function resetDeleteAccountBtnState() {
-  if (deleteAccountConfirmTimer) {
-    clearTimeout(deleteAccountConfirmTimer);
-    deleteAccountConfirmTimer = null;
+function setAuthModalTab(mode) {
+  authModalMode = mode === "register" ? "register" : "login";
+  const tabLogin = document.getElementById("authTabLogin");
+  const tabReg = document.getElementById("authTabRegister");
+  const confirmWrap = document.getElementById("authPasswordConfirmWrap");
+  const confirmInput = document.getElementById("authPasswordConfirmInput");
+  const notice = document.getElementById("authNoRecoveryNotice");
+  const submitBtn = document.getElementById("authSubmitBtn");
+  const errBox = document.getElementById("authErrorBox");
+
+  const isReg = authModalMode === "register";
+  if (tabLogin) {
+    tabLogin.classList.toggle("btn-accent", !isReg);
+    tabLogin.classList.toggle("btn-soft", isReg);
   }
-  const delBtn = document.getElementById("authDeleteAccountBtn");
-  if (delBtn) {
-    delBtn.disabled = false;
-    delBtn.textContent = "Supprimer mon compte";
-    delBtn.className = "btn-soft px-3 py-1.5 rounded-xl text-[11px] font-semibold text-rose-600 dark:text-rose-400 cursor-pointer";
+  if (tabReg) {
+    tabReg.classList.toggle("btn-accent", isReg);
+    tabReg.classList.toggle("btn-soft", !isReg);
   }
+  if (confirmWrap) confirmWrap.classList.toggle("hidden", !isReg);
+  if (confirmInput) confirmInput.required = isReg;
+  if (notice) notice.classList.toggle("hidden", !isReg);
+  if (submitBtn) submitBtn.textContent = isReg ? "Créer mon compte" : "Se connecter";
+  if (errBox) { errBox.textContent = ""; errBox.classList.add("hidden"); }
+  updateAccountUI();
 }
 
-function openAuthModal() {
-  const modal = document.getElementById("authModal");
-  if (!modal) return;
-  setAuthError("");
-  resetDeleteAccountBtnState();
-  const isLogged = Boolean(currentUser);
-  document.getElementById("authGuestView").classList.toggle("hidden", isLogged);
-  document.getElementById("authProfileView").classList.toggle("hidden", !isLogged);
-  document.getElementById("authModalTitle").textContent = isLogged ? "Mon compte" : "Compte utilisateur";
+function openAuthModal(tab = "login") {
+  resetScoresArmed = false;
+  deleteAccountArmed = false;
+  const rsBtn = document.getElementById("authResetScoresBtn");
+  const delBtn = document.getElementById("authDeleteAccountBtn");
+  if (rsBtn) rsBtn.textContent = "Réinitialiser mes scores";
+  if (delBtn) delBtn.textContent = "Supprimer mon compte";
 
-  if (isLogged) {
-    document.getElementById("authProfileUsername").textContent = currentUser.username;
-    const modeTag = currentUser.mode === "cloud"
-      ? (cloudSyncOffline ? "Hors-ligne (sauvegarde locale)" : "Synchronisé en ligne")
-      : "Stockage local (cet appareil)";
-    const dateStr = currentUser.createdAt
-      ? `Inscrit le ${new Date(currentUser.createdAt).toLocaleDateString("fr-FR")} · ${modeTag}`
-      : modeTag;
-    document.getElementById("authProfileCreatedAt").textContent = dateStr;
-    renderAuthProfileScores();
-  } else {
-    document.getElementById("authForm").reset();
-    setAuthModalMode("login");
-  }
-  modal.classList.remove("hidden");
+  setAuthModalTab(tab);
+  const modal = document.getElementById("authModal");
+  if (modal) modal.classList.remove("hidden");
 }
 
 function closeAuthModal() {
   const modal = document.getElementById("authModal");
   if (modal) modal.classList.add("hidden");
-  if (resetScoresConfirmTimer) {
-    clearTimeout(resetScoresConfirmTimer);
-    resetScoresConfirmTimer = null;
-    const btn = document.getElementById("authResetScoresBtn");
-    if (btn) btn.textContent = "Réinitialiser mes scores";
-  }
-  resetDeleteAccountBtnState();
 }
 
-async function handleAuthFormSubmit(e) {
+function showAuthError(msg) {
+  const errBox = document.getElementById("authErrorBox");
+  if (!errBox) return;
+  errBox.textContent = msg;
+  errBox.classList.remove("hidden");
+}
+
+async function handleAuthSubmit(e) {
   e.preventDefault();
-  setAuthError("");
+  const username = (document.getElementById("authUsernameInput")?.value || "").trim();
+  const password = document.getElementById("authPasswordInput")?.value || "";
+  const confirm = document.getElementById("authPasswordConfirmInput")?.value || "";
+  const errBox = document.getElementById("authErrorBox");
+  if (errBox) errBox.classList.add("hidden");
 
-  const rawUser = (document.getElementById("authUsernameInput").value || "").trim();
-  const password = document.getElementById("authPasswordInput").value || "";
-  const confirmPwd = document.getElementById("authPasswordConfirmInput").value || "";
-  const userKey = rawUser.toLowerCase();
-
-  if (rawUser.length < 3 || rawUser.length > 24) {
-    setAuthError("L'identifiant doit contenir entre 3 et 24 caractères.");
-    return;
-  }
-  if (!/^[a-zA-Z0-9À-ÿ._-]+$/.test(rawUser)) {
-    setAuthError("L'identifiant ne peut contenir que des lettres, chiffres, points, tirets ou _.");
+  if (username.length < 3 || username.length > 24) {
+    showAuthError("L'identifiant doit contenir entre 3 et 24 caractères.");
     return;
   }
   if (password.length < 6) {
-    setAuthError("Le mot de passe doit contenir au moins 6 caractères.");
+    showAuthError("Le mot de passe doit contenir au moins 6 caractères.");
     return;
   }
-  if (authModalMode === "register" && password !== confirmPwd) {
-    setAuthError("Les deux mots de passe ne correspondent pas.");
+  if (authModalMode === "register" && password !== confirm) {
+    showAuthError("Les deux mots de passe ne correspondent pas.");
     return;
   }
 
   const submitBtn = document.getElementById("authSubmitBtn");
-  const prevBtnText = submitBtn.textContent;
-  submitBtn.disabled = true;
-  submitBtn.textContent = "Connexion en cours...";
+  if (submitBtn) submitBtn.disabled = true;
 
   try {
     if (isCloudEnabled()) {
+      const rpc = authModalMode === "register" ? "register_user" : "login_user";
+      const payload = authModalMode === "register"
+        ? { p_username: username, p_password: password, p_prefs: collectAllPrefsObject(), p_scores: scores }
+        : { p_username: username, p_password: password };
+      const resp = await callSupabaseRpc(rpc, payload);
+      if (!resp || !resp.ok) {
+        showAuthError((resp && resp.error) || "Connexion impossible.");
+        return;
+      }
+      currentUser = { username: resp.username, createdAt: resp.created_at, token: resp.token };
+      safeStorageSet(STORAGE_KEYS.cloudToken, resp.token);
+      if (resp.prefs) applyAllPrefsObject(resp.prefs);
+      if (resp.scores) restoreScoresObject(resp.scores);
+    } else {
+      const db = loadLocalUsersDB();
+      const key = username.toLowerCase();
+      const passHash = await hashPasswordLocal(password);
+
       if (authModalMode === "register") {
-        userPrograms = [];
-        const res = await callCloudRpc("register_user", {
-          p_username: rawUser,
-          p_password: password,
-          p_prefs: collectCurrentPrefs(),
-          p_scores: typeof scores !== "undefined" ? JSON.parse(JSON.stringify(scores)) : {}
-        });
-        if (!res || !res.ok) {
-          setAuthError((res && res.error) || "Impossible de créer le compte.");
+        if (db[key]) {
+          showAuthError("Cet identifiant est déjà utilisé sur cet appareil.");
           return;
         }
-        currentUser = {
-          key: userKey,
-          username: res.username || rawUser,
-          createdAt: res.created_at || new Date().toISOString(),
-          mode: "cloud",
-          token: res.token
+        const nowIso = new Date().toISOString();
+        db[key] = {
+          username,
+          passwordHash: passHash,
+          createdAt: nowIso,
+          prefs: collectAllPrefsObject(),
+          scores: JSON.parse(JSON.stringify(scores))
         };
-        cloudSyncOffline = false;
-        cloudSyncDirty = false;
-        try { localStorage.setItem(CLOUD_TOKEN_STORAGE_KEY, res.token); } catch (_) {}
-        updateAccountUI();
-        renderHomePrograms();
-        updateExerciseHeader();
-        closeAuthModal();
-        if (typeof showToast === "function") showToast(`Compte « ${currentUser.username} » créé et synchronisé.`, "ok");
+        saveLocalUsersDB(db);
+        currentUser = { username, createdAt: nowIso };
+        safeStorageSet(STORAGE_KEYS.localSession, key);
       } else {
-        const res = await callCloudRpc("login_user", {
-          p_username: rawUser,
-          p_password: password
-        });
-        if (!res || !res.ok) {
-          setAuthError((res && res.error) || "Identifiant ou mot de passe incorrect.");
+        const rec = db[key];
+        if (!rec || rec.passwordHash !== passHash) {
+          showAuthError("Identifiant ou mot de passe incorrect.");
           return;
         }
-        currentUser = {
-          key: userKey,
-          username: res.username || rawUser,
-          createdAt: res.created_at || null,
-          mode: "cloud",
-          token: res.token
-        };
-        cloudSyncOffline = false;
-        cloudSyncDirty = false;
-        try { localStorage.setItem(CLOUD_TOKEN_STORAGE_KEY, res.token); } catch (_) {}
-        if (res.prefs && Object.keys(res.prefs).length > 0) applyPrefsObject(res.prefs);
-        else userPrograms = [];
-        applyScoresObject(res.scores || null);
-        updateAudioSlidersUI();
-        updateAccountUI();
-        renderHomePrograms();
-        updateExerciseHeader();
-        if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
-        closeAuthModal();
-        if (typeof showToast === "function") showToast(`Connecté en tant que ${currentUser.username}.`, "ok");
+        currentUser = { username: rec.username, createdAt: rec.createdAt };
+        safeStorageSet(STORAGE_KEYS.localSession, key);
+        if (rec.prefs) applyAllPrefsObject(rec.prefs);
+        if (rec.scores) restoreScoresObject(rec.scores);
       }
-      return;
     }
 
-    // Secours local si CLOUD_CONFIG n'est pas encore renseigné
-    const store = loadAccountsStore();
-    if (authModalMode === "register") {
-      if (store[userKey]) {
-        setAuthError("Cet identifiant est déjà utilisé. Choisissez-en un autre.");
-        return;
-      }
-      const salt = generateSalt();
-      const passwordHash = await hashPasswordWithSalt(password, salt);
-      const createdAt = new Date().toISOString();
-      store[userKey] = {
-        username: rawUser,
-        salt,
-        passwordHash,
-        createdAt,
-        scores: typeof scores !== "undefined" ? JSON.parse(JSON.stringify(scores)) : {}
-      };
-      saveAccountsStore(store);
-
-      currentUser = { key: userKey, username: rawUser, createdAt, mode: "local" };
-      userPrograms = [];
-      try { localStorage.setItem(SESSION_STORAGE_KEY, userKey); } catch (_) {}
-      savePrefs();
-      updateAccountUI();
-      renderHomePrograms();
-      updateExerciseHeader();
-      closeAuthModal();
-      if (typeof showToast === "function") showToast(`Compte local « ${rawUser} » créé.`, "ok");
-    } else {
-      const rec = store[userKey];
-      if (!rec) {
-        setAuthError("Identifiant ou mot de passe incorrect.");
-        return;
-      }
-      const checkHash = await hashPasswordWithSalt(password, rec.salt);
-      if (checkHash !== rec.passwordHash) {
-        setAuthError("Identifiant ou mot de passe incorrect.");
-        return;
-      }
-      currentUser = { key: userKey, username: rec.username, createdAt: rec.createdAt || null, mode: "local" };
-      try { localStorage.setItem(SESSION_STORAGE_KEY, userKey); } catch (_) {}
-      userPrograms = [];
-      loadPrefs();
-      loadLocalUserScores();
-      updateAudioSlidersUI();
-      updateAccountUI();
-      renderHomePrograms();
-      updateExerciseHeader();
-      if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
-      closeAuthModal();
-      if (typeof showToast === "function") showToast(`Connecté en tant que ${rec.username}.`, "ok");
-    }
-  } catch (err) {
-    setAuthError("Erreur de connexion au serveur. Vérifiez votre connexion Internet.");
-  } finally {
-    submitBtn.disabled = false;
-    submitBtn.textContent = prevBtnText;
-  }
-}
-
-async function logoutCurrentUser() {
-  if (activeProgramSession) exitProgramSession(true);
-
-  if (currentUser && currentUser.mode === "cloud" && currentUser.token) {
-    const token = currentUser.token;
-    scheduleCloudSave(true);
-    callCloudRpc("logout_session", { p_token: token }).catch(() => {});
-    try { localStorage.removeItem(CLOUD_TOKEN_STORAGE_KEY); } catch (_) {}
-  } else {
-    saveUserScores();
-    savePrefs();
-    try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (_) {}
-  }
-
-  currentUser = null;
-  cloudSyncOffline = false;
-  cloudSyncDirty = false;
-  userPrograms = [];
-  loadPrefs();
-  applyScoresObject(null);
-  updateAudioSlidersUI();
-  updateAccountUI();
-  renderHomePrograms();
-  updateExerciseHeader();
-  if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
-  closeAuthModal();
-  if (typeof showToast === "function") showToast("Vous êtes déconnecté.", "info");
-}
-
-async function deleteCurrentUserAccount() {
-  if (!currentUser) return;
-  const delBtn = document.getElementById("authDeleteAccountBtn");
-  if (delBtn) {
-    delBtn.disabled = true;
-    delBtn.textContent = "Suppression...";
-  }
-
-  try {
-    if (currentUser.mode === "cloud" && currentUser.token) {
-      if (cloudSaveTimer) {
-        clearTimeout(cloudSaveTimer);
-        cloudSaveTimer = null;
-      }
-      const res = await callCloudRpc("delete_user_account", { p_token: currentUser.token });
-      if (!res || !res.ok) {
-        if (typeof showToast === "function") showToast("Impossible de supprimer le compte sur le serveur.", "warn");
-        resetDeleteAccountBtnState();
-        return;
-      }
-      try { localStorage.removeItem(CLOUD_TOKEN_STORAGE_KEY); } catch (_) {}
-    } else {
-      const store = loadAccountsStore();
-      delete store[currentUser.key];
-      saveAccountsStore(store);
-      try {
-        localStorage.removeItem(`${PREFS_KEY}_user_${currentUser.key}`);
-        localStorage.removeItem(SESSION_STORAGE_KEY);
-      } catch (_) {}
-    }
-
-    if (activeProgramSession) exitProgramSession(true);
-    currentUser = null;
-    cloudSyncOffline = false;
-    cloudSyncDirty = false;
-    userPrograms = [];
-    loadPrefs();
-    applyScoresObject(null);
-    updateAudioSlidersUI();
+    document.getElementById("authForm")?.reset();
     updateAccountUI();
     renderHomePrograms();
     updateExerciseHeader();
-    if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
     closeAuthModal();
-    if (typeof showToast === "function") showToast("Votre compte a été définitivement supprimé.", "info");
-  } catch (_) {
-    if (typeof showToast === "function") showToast("Erreur réseau lors de la suppression du compte.", "warn");
-    resetDeleteAccountBtnState();
+    showToast(`Bienvenue, ${currentUser.username} !`, "ok");
+  } catch (err) {
+    showAuthError(`Erreur réseau : ${err.message || "impossible de joindre le serveur."}`);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
+}
+
+async function handleLogout() {
+  if (isCloudEnabled() && currentUser && currentUser.token) {
+    try {
+      await callSupabaseRpc("logout_session", { p_token: currentUser.token });
+    } catch (_) {}
+    safeStorageRemove(STORAGE_KEYS.cloudToken);
+  }
+  safeStorageRemove(STORAGE_KEYS.localSession);
+  currentUser = null;
+  userPrograms = [];
+  updateAccountUI();
+  renderHomePrograms();
+  closeAuthModal();
+  showToast("Vous êtes déconnecté.", "info");
 }
 
 /* =========================================================================
-   PROGRAMMES D'ENTRAÎNEMENT PERSONNALISÉS (ÉDITEUR, EXÉCUTION & RÉGULARITÉ)
+   PROGRAMMES D'ENTRAÎNEMENT PERSONNALISÉS & SUIVI DE RÉGULARITÉ
    ========================================================================= */
-
-function getLocalDayKey(date = new Date()) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+function getTodayKey() {
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
 }
 
-function getDayDiff(dayKeyA, dayKeyB) {
-  if (!dayKeyA || !dayKeyB) return Infinity;
-  const pa = String(dayKeyA).split("-").map(Number);
-  const pb = String(dayKeyB).split("-").map(Number);
-  if (pa.length !== 3 || pb.length !== 3) return Infinity;
-  const da = new Date(pa[0], pa[1] - 1, pa[2], 12, 0, 0);
-  const db = new Date(pb[0], pb[1] - 1, pb[2], 12, 0, 0);
-  return Math.round((db.getTime() - da.getTime()) / 86400000);
-}
-
-function getProgramStreakInfo(prog, todayKey = getLocalDayKey()) {
-  const bestStreak = Math.max(0, Number(prog?.bestStreak) || 0);
-  if (!prog || !prog.lastCompletedDay || !prog.streak) {
-    return { activeStreak: 0, bestStreak, doneToday: false, pendingToday: false };
-  }
-  const diff = getDayDiff(prog.lastCompletedDay, todayKey);
-  if (diff === 0) {
-    return { activeStreak: prog.streak, bestStreak: Math.max(bestStreak, prog.streak), doneToday: true, pendingToday: false };
-  }
-  if (diff === 1) {
-    return { activeStreak: prog.streak, bestStreak: Math.max(bestStreak, prog.streak), doneToday: false, pendingToday: true };
-  }
-  if (diff < 0) {
-    return { activeStreak: prog.streak, bestStreak: Math.max(bestStreak, prog.streak), doneToday: true, pendingToday: false };
-  }
-  return { activeStreak: 0, bestStreak, doneToday: false, pendingToday: false };
-}
-
-function recordProgramCompletion(progId, totalOk, totalDone) {
-  const prog = userPrograms.find(p => p.id === progId);
-  if (!prog) return { activeStreak: 0, bestStreak: 0, doneToday: false, counted: false };
-
-  const todayKey = getLocalDayKey();
-  if (totalOk <= 0) {
-    const cur = getProgramStreakInfo(prog, todayKey);
-    return { ...cur, counted: false };
-  }
-
-  const diff = prog.lastCompletedDay ? getDayDiff(prog.lastCompletedDay, todayKey) : Infinity;
-  if (diff === 0) {
-    prog.streak = Math.max(1, Number(prog.streak) || 1);
-  } else if (diff === 1) {
-    prog.streak = (Number(prog.streak) || 0) + 1;
-  } else if (diff > 1 || !prog.lastCompletedDay) {
-    prog.streak = 1;
-  }
-
-  prog.lastCompletedDay = todayKey;
-  prog.bestStreak = Math.max(Number(prog.bestStreak) || 0, prog.streak);
-  prog.lastScore = { ok: totalOk, total: totalDone };
-
-  savePrefs();
-  scheduleCloudSave(true);
-  renderHomePrograms();
-
-  return {
-    activeStreak: prog.streak,
-    bestStreak: prog.bestStreak,
-    doneToday: true,
-    counted: true
-  };
-}
-
-function getCheckedValues(selector) {
-  return Array.from(document.querySelectorAll(`${selector}:checked`)).map(el => el.value);
-}
-
-function setCheckedValues(selector, values) {
-  if (!Array.isArray(values)) return;
-  const set = new Set(values.map(String));
-  document.querySelectorAll(selector).forEach(el => {
-    el.checked = set.has(String(el.value));
-  });
-}
-
-function captureExerciseSettings(exType) {
-  const base = {
-    keyId: document.getElementById("keySelect").value
-  };
-  if (exType === "single_chord") {
-    return {
-      ...base,
-      inversions: getCheckedValues(".single-inv-cb"),
-      qualities: getCheckedValues(".single-qual-cb"),
-      autoNext: document.getElementById("singleAutoNextToggle").checked
-    };
-  }
-  if (exType === "progression") {
-    return {
-      ...base,
-      source: document.getElementById("progSourceSelect").value,
-      length: document.getElementById("progLengthSelect").value,
-      inversions: getCheckedValues(".prog-inv-cb"),
-      qualities: getCheckedValues(".prog-qual-cb"),
-      composer: document.getElementById("progFilterComposer").value,
-      style: document.getElementById("progFilterStyle").value,
-      work: document.getElementById("progFilterWork").value,
-      selectedRepertoireIds: Array.from(selectedRepertoireIds)
-    };
-  }
-  if (exType === "melody") {
-    return {
-      ...base,
-      voices: document.getElementById("melodyVoiceModeSelect").value,
-      length: document.getElementById("melodyLengthSelect").value,
-      ambitus: document.getElementById("melodyAmbitusSelect").value,
-      chromatic: document.getElementById("melodyChromaticSelect").value,
-      steps: getCheckedValues(".mel-step-cb"),
-      length2v: document.getElementById("melody2VLengthSelect").value,
-      tempo: document.getElementById("melodyTempoRange").value
-    };
-  }
-  if (exType === "interval") {
-    return {
-      ...base,
-      submode: document.getElementById("intervalSubmodeSelect").value,
-      direction: document.getElementById("intervalDirSelect").value,
-      vocalTol: document.getElementById("vocalTolRange").value,
-      intervals: getCheckedValues(".interval-cb"),
-      autoNext: document.getElementById("intervalAutoNextToggle").checked
-    };
-  }
-  if (exType === "sight_singing") {
-    return {
-      ...base,
-      rhythmMode: document.getElementById("sightRhythmModeSelect").value,
-      meter: document.getElementById("sightMeterSelect").value,
-      rhythmCells: getCheckedValues(".rhythm-cell-cb"),
-      bpm: document.getElementById("sightBpmRange").value,
-      metronomeClick: document.getElementById("sightMetronomeClickToggle").checked,
-      length: document.getElementById("sightLengthSelect").value,
-      clef: document.getElementById("sightClefSelect").value,
-      internal: document.getElementById("sightInternalSelect").value,
-      chromatic: document.getElementById("sightChromaticSelect").value,
-      minNote: document.getElementById("sightMinNoteSelect").value,
-      maxNote: document.getElementById("sightMaxNoteSelect").value,
-      steps: getCheckedValues(".sight-step-cb"),
-      withLyrics: document.getElementById("sightWithLyricsToggle").checked,
-      customLyrics: document.getElementById("sightCustomLyricsInput").value || ""
-    };
-  }
-  if (exType === "faults") {
-    return {
-      ...base,
-      submode: document.getElementById("faultSubmodeSelect").value,
-      count: document.getElementById("faultCountSelect").value,
-      diff: document.getElementById("faultDiffSelect").value
-    };
-  }
-  if (exType === "chord_arpeggio") {
-    return {
-      ...base,
-      display: document.getElementById("arpDisplaySelect").value,
-      order: document.getElementById("arpOrderSelect").value,
-      inversions: getCheckedValues(".arp-inv-cb"),
-      qualities: getCheckedValues(".arp-qual-cb"),
-      autoNext: document.getElementById("arpAutoNextToggle").checked
-    };
-  }
-  return base;
-}
-
-function applyExerciseSettings(exType, s) {
-  if (!s || typeof s !== "object") return;
-  const prevFlag = isApplyingRemoteState;
-  isApplyingRemoteState = true;
-  try {
-    if (s.keyId) document.getElementById("keySelect").value = s.keyId;
-
-    if (exType === "single_chord") {
-      setCheckedValues(".single-inv-cb", s.inversions);
-      setCheckedValues(".single-qual-cb", s.qualities);
-      if (typeof s.autoNext === "boolean") document.getElementById("singleAutoNextToggle").checked = s.autoNext;
-    } else if (exType === "progression") {
-      if (s.source) {
-        document.getElementById("progSourceSelect").value = s.source;
-        syncProgSourceUI(s.source);
-      }
-      if (s.length) document.getElementById("progLengthSelect").value = s.length;
-      setCheckedValues(".prog-inv-cb", s.inversions);
-      setCheckedValues(".prog-qual-cb", s.qualities);
-      if (s.composer) document.getElementById("progFilterComposer").value = s.composer;
-      if (s.style) document.getElementById("progFilterStyle").value = s.style;
-      if (s.work) document.getElementById("progFilterWork").value = s.work;
-      if (Array.isArray(s.selectedRepertoireIds) && s.selectedRepertoireIds.length > 0) {
-        selectedRepertoireIds = new Set(s.selectedRepertoireIds);
-      }
-      updateRepertoireCountIndicators();
-    } else if (exType === "melody") {
-      if (s.voices) {
-        document.getElementById("melodyVoiceModeSelect").value = s.voices;
-        const is2V = s.voices === "2";
-        document.getElementById("melody1VOptions").classList.toggle("hidden", is2V);
-        document.getElementById("melody2VOptions").classList.toggle("hidden", !is2V);
-      }
-      if (s.length) document.getElementById("melodyLengthSelect").value = s.length;
-      if (s.ambitus) document.getElementById("melodyAmbitusSelect").value = s.ambitus;
-      if (s.chromatic) document.getElementById("melodyChromaticSelect").value = s.chromatic;
-      setCheckedValues(".mel-step-cb", s.steps);
-      if (s.length2v) document.getElementById("melody2VLengthSelect").value = s.length2v;
-      if (s.tempo) {
-        document.getElementById("melodyTempoRange").value = s.tempo;
-        document.getElementById("melodyTempoLabel").textContent = `${s.tempo} BPM`;
-      }
-    } else if (exType === "interval") {
-      if (s.submode === "voice" || s.submode === "piano") {
-        intervalSubmode = s.submode;
-        document.getElementById("intervalSubmodeSelect").value = s.submode;
-      }
-      if (s.direction) document.getElementById("intervalDirSelect").value = s.direction;
-      if (s.vocalTol) {
-        document.getElementById("vocalTolRange").value = s.vocalTol;
-        updateAudioSlidersUI();
-      }
-      setCheckedValues(".interval-cb", s.intervals);
-      if (typeof s.autoNext === "boolean") document.getElementById("intervalAutoNextToggle").checked = s.autoNext;
-    } else if (exType === "sight_singing") {
-      if (s.rhythmMode) {
-        document.getElementById("sightRhythmModeSelect").value = s.rhythmMode;
-        syncSightRhythmUI(s.rhythmMode);
-      }
-      if (s.meter) {
-        document.getElementById("sightMeterSelect").value = s.meter;
-        syncRhythmCellGridVisibility();
-      }
-      setCheckedValues(".rhythm-cell-cb", s.rhythmCells);
-      if (s.bpm) {
-        document.getElementById("sightBpmRange").value = s.bpm;
-        document.getElementById("sightBpmLabel").textContent = `${s.bpm} BPM`;
-      }
-      if (typeof s.metronomeClick === "boolean") document.getElementById("sightMetronomeClickToggle").checked = s.metronomeClick;
-      if (s.length) document.getElementById("sightLengthSelect").value = s.length;
-      if (s.clef) document.getElementById("sightClefSelect").value = s.clef;
-      if (s.internal) document.getElementById("sightInternalSelect").value = s.internal;
-      if (s.chromatic) document.getElementById("sightChromaticSelect").value = s.chromatic;
-      if (s.minNote !== undefined) document.getElementById("sightMinNoteSelect").value = s.minNote;
-      if (s.maxNote !== undefined) document.getElementById("sightMaxNoteSelect").value = s.maxNote;
-      setCheckedValues(".sight-step-cb", s.steps);
-      if (typeof s.withLyrics === "boolean") {
-        sightWithLyrics = s.withLyrics;
-        document.getElementById("sightWithLyricsToggle").checked = s.withLyrics;
-      }
-      if (typeof s.customLyrics === "string") document.getElementById("sightCustomLyricsInput").value = s.customLyrics;
-    } else if (exType === "faults") {
-      if (s.submode) document.getElementById("faultSubmodeSelect").value = s.submode;
-      if (s.count) document.getElementById("faultCountSelect").value = s.count;
-      if (s.diff) document.getElementById("faultDiffSelect").value = s.diff;
-    } else if (exType === "chord_arpeggio") {
-      if (s.display) document.getElementById("arpDisplaySelect").value = s.display;
-      if (s.order) document.getElementById("arpOrderSelect").value = s.order;
-      setCheckedValues(".arp-inv-cb", s.inversions);
-      setCheckedValues(".arp-qual-cb", s.qualities);
-      if (typeof s.autoNext === "boolean") document.getElementById("arpAutoNextToggle").checked = s.autoNext;
-    }
-  } finally {
-    isApplyingRemoteState = prevFlag;
-  }
-}
-
-function captureAllLiveSettings() {
-  const snap = {};
-  Object.keys(VIEW_META).forEach(k => {
-    snap[k] = captureExerciseSettings(k);
-  });
-  return snap;
-}
-
-function restoreAllLiveSettings(snap) {
-  if (!snap) return;
-  Object.keys(VIEW_META).forEach(k => {
-    if (snap[k]) applyExerciseSettings(k, snap[k]);
-  });
-}
-
-function getKeyLabelById(keyId) {
-  if (!keyId || keyId === "random") return "Tonalité aléatoire";
-  if (keyId === "atonal") return "Atonal";
-  const found = (typeof ALL_KEYS !== "undefined") && ALL_KEYS.find(k => k.id === keyId);
-  return found ? found.label : keyId;
+function getYesterdayKey() {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${day}`;
 }
 
 function summarizeStepSettings(step) {
+  const meta = WORKSHOP_META[step.mode] || { short: step.mode };
   const s = step.settings || {};
-  const parts = [getKeyLabelById(s.keyId)];
-  const t = step.exerciseType;
-
-  if (t === "single_chord") {
-    const invCnt = Array.isArray(s.inversions) ? s.inversions.length : 4;
-    const qCnt = Array.isArray(s.qualities) ? s.qualities.length : 0;
-    parts.push(`${qCnt || "toutes"} qualité(s)`);
-    parts.push(`${invCnt} renv.`);
-  } else if (t === "progression") {
-    if (s.source === "custom") {
-      parts.push("Répertoire");
-      if (s.composer && s.composer !== "ALL") parts.push(s.composer);
-    } else {
-      parts.push(`Aléatoire (${s.length || 4} accords)`);
-    }
-  } else if (t === "melody") {
-    if (s.voices === "2") parts.push(`2 voix (${s.length2v || 6} temps)`);
-    else parts.push(`1 voix · ${s.length || 5} notes · ${s.chromatic === "chromatic" ? "chrom." : "diat."}`);
-  } else if (t === "interval") {
-    parts.push(s.submode === "voice" ? "Voix" : "Piano");
-    const dirMap = { asc: "asc.", desc: "desc.", mixed: "mixte", harmonic: "harm." };
-    parts.push(dirMap[s.direction] || "asc.");
-  } else if (t === "sight_singing") {
-    const clefMap = { treble: "Sol", ut1: "Ut1", ut2: "Ut2", ut3: "Ut3", ut4: "Ut4", bass3: "Fa3", bass: "Fa4", random: "7 clés" };
-    parts.push(`Clé ${clefMap[s.clef] || "Sol"}`);
-    parts.push(`${s.length || 8} notes`);
-    const hasMin = s.minNote && s.minNote !== "auto" && Number.isFinite(Number(s.minNote));
-    const hasMax = s.maxNote && s.maxNote !== "auto" && Number.isFinite(Number(s.maxNote));
-    if (hasMin && hasMax) parts.push(`${midiToName(Number(s.minNote))}–${midiToName(Number(s.maxNote))}`);
-    else if (hasMin) parts.push(`≥ ${midiToName(Number(s.minNote))}`);
-    else if (hasMax) parts.push(`≤ ${midiToName(Number(s.maxNote))}`);
-    if (s.rhythmMode === "imposed") parts.push(`${s.meter || "4/4"} · ${s.bpm || 72} BPM`);
-    else parts.push("Rythme libre");
-    if (s.withLyrics) parts.push("Paroles");
-  } else if (t === "faults") {
-    const subMap = { melody: "Mélodie", chords: "Accords", chorale: "Choral" };
-    parts.push(subMap[s.submode] || "Mélodie");
-    parts.push(`${s.count || 2} faute(s)`);
-  } else if (t === "chord_arpeggio") {
-    parts.push(s.display === "figured" ? "Basse chiffrée" : "Toutes notes");
-    parts.push(s.order === "desc" ? "aigu → basse" : "basse → aigu");
+  const parts = [`${step.count || 3}× ${meta.short}`];
+  if (s.keySelect && s.keySelect !== "random") {
+    const k = typeof ALL_KEYS !== "undefined" ? ALL_KEYS.find(x => x.id === s.keySelect) : null;
+    parts.push(s.keySelect === "atonal" ? "Atonal" : (k ? k.label : s.keySelect));
+  } else {
+    parts.push("Ton aléatoire");
+  }
+  if (step.mode === "progression" && s.progSource) {
+    parts.push(s.progSource === "marches" ? "Marches" : s.progSource === "custom" ? "Répertoire" : `${s.progLength || 4} acc.`);
+  } else if (step.mode === "interval" && s.intervalSubmode) {
+    parts.push(s.intervalSubmode === "voice" ? "Voix" : "Piano");
+  } else if (step.mode === "sight_singing") {
+    parts.push(s.sightRhythmMode === "imposed" ? `${s.sightMeter || "4/4"} · ${s.sightBpm || 72} BPM` : "Rythme libre");
+  } else if (step.mode === "faults" && s.faultSubmode) {
+    parts.push(s.faultSubmode === "chorale" ? "Choral" : s.faultSubmode === "chords" ? "Accords" : "Mélodie");
   }
   return parts.join(" · ");
 }
@@ -1132,7 +1167,6 @@ function renderHomePrograms() {
     guestNotice.classList.remove("hidden");
     emptyBox.classList.add("hidden");
     grid.classList.add("hidden");
-    grid.innerHTML = "";
     return;
   }
 
@@ -1140,7 +1174,6 @@ function renderHomePrograms() {
   if (!userPrograms.length) {
     emptyBox.classList.remove("hidden");
     grid.classList.add("hidden");
-    grid.innerHTML = "";
     return;
   }
 
@@ -1148,653 +1181,447 @@ function renderHomePrograms() {
   grid.classList.remove("hidden");
   grid.innerHTML = "";
 
-  const todayKey = getLocalDayKey();
+  const today = getTodayKey();
+  const yesterday = getYesterdayKey();
 
   userPrograms.forEach(prog => {
-    const totalReps = (prog.steps || []).reduce((acc, st) => acc + (Number(st.count) || 1), 0);
-    const streakInfo = getProgramStreakInfo(prog, todayKey);
-    const dayWord = streakInfo.activeStreak > 1 ? "jours" : "jour";
-
-    let streakStatusHtml = "";
-    if (streakInfo.doneToday) {
-      streakStatusHtml = `<span class="text-emerald-600 dark:text-emerald-400 font-semibold">✓ Fait aujourd'hui</span>`;
-    } else if (streakInfo.pendingToday) {
-      streakStatusHtml = `<span class="text-amber-600 dark:text-amber-400 font-semibold">À faire aujourd'hui</span>`;
-    } else if (streakInfo.bestStreak > 0) {
-      streakStatusHtml = `<span class="text-muted">Record : ${streakInfo.bestStreak} j</span>`;
-    }
+    const totalEx = (prog.steps || []).reduce((acc, st) => acc + (Number(st.count) || 1), 0);
+    const activeStreak = (prog.lastCompletedDate === today || prog.lastCompletedDate === yesterday)
+      ? (prog.streak || 0)
+      : 0;
+    const lastScoreTxt = prog.lastScore
+      ? `Dernière séance : ${prog.lastScore.ok}/${prog.lastScore.total}`
+      : "Jamais encore lancé";
+    const isArmedDel = pendingDeleteProgramId === prog.id;
 
     const card = document.createElement("div");
     card.className = "theme-card-alt rounded-2xl p-4 flex flex-col justify-between gap-3";
-
-    const stepsPreview = (prog.steps || [])
-      .slice(0, 3)
-      .map(st => `${st.count}× ${VIEW_META[st.exerciseType]?.title.replace(/^\d+\.\s*/, "") || st.exerciseType}`)
-      .join(" → ");
-    const moreTxt = (prog.steps || []).length > 3 ? ` +${prog.steps.length - 3}` : "";
-
     card.innerHTML = `
-      <div class="space-y-2 min-w-0">
+      <div class="space-y-1.5">
         <div class="flex items-start justify-between gap-2">
-          <h3 class="font-display text-base sm:text-lg font-bold truncate">${escapeHtml(prog.name)}</h3>
-          <span class="badge-accent px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0">${(prog.steps || []).length} étape(s) · ${totalReps} ex.</span>
+          <h3 class="font-display text-base font-bold leading-snug">${escapeHtml(prog.name)}</h3>
+          <span class="badge-accent px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0">🔥 ${activeStreak} j</span>
         </div>
-        <p class="text-xs text-muted leading-snug">${escapeHtml(stepsPreview + moreTxt)}</p>
-        <div class="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 text-[11px]">
-          <span class="inline-flex items-center gap-1 font-semibold ${streakInfo.activeStreak > 0 ? "" : "text-muted"}">
-            <span>🔥</span>
-            <span>${streakInfo.activeStreak} ${dayWord} d'affilée</span>
-          </span>
-          ${streakStatusHtml}
-        </div>
+        <p class="text-xs text-muted">${(prog.steps || []).length} étape(s) · ${totalEx} exercice(s)</p>
+        <p class="text-[11px] text-muted">${escapeHtml(lastScoreTxt)}</p>
       </div>
-      <div class="flex flex-wrap items-center gap-1.5 pt-1">
-        <button type="button" data-prog-run="${escapeHtml(prog.id)}" class="btn-accent flex-1 py-2 px-3 rounded-xl text-xs font-semibold cursor-pointer">▶ Lancer</button>
-        <button type="button" data-prog-edit="${escapeHtml(prog.id)}" class="btn-soft py-2 px-2.5 rounded-xl text-xs font-semibold cursor-pointer" title="Modifier">✎</button>
-        <button type="button" data-prog-del="${escapeHtml(prog.id)}" class="btn-soft py-2 px-2.5 rounded-xl text-xs font-semibold cursor-pointer" title="Supprimer">🗑</button>
+      <div class="flex items-center justify-between gap-1.5 pt-1">
+        <button type="button" data-run-prog="${escapeHtml(prog.id)}" class="btn-accent flex-1 py-2 px-3 rounded-xl text-xs font-semibold cursor-pointer">
+          ▶ Lancer
+        </button>
+        <button type="button" data-edit-prog="${escapeHtml(prog.id)}" title="Modifier" class="btn-soft py-2 px-2.5 rounded-xl text-xs font-semibold cursor-pointer">
+          ✎
+        </button>
+        <button type="button" data-del-prog="${escapeHtml(prog.id)}" title="Supprimer" class="btn-soft py-2 px-2.5 rounded-xl text-xs font-semibold cursor-pointer ${isArmedDel ? "text-rose-600 border-rose-500" : ""}">
+          ${isArmedDel ? "Confirmer ?" : "🗑"}
+        </button>
       </div>
     `;
     grid.appendChild(card);
   });
 
-  grid.querySelectorAll("[data-prog-run]").forEach(btn => {
-    btn.addEventListener("click", () => startProgramSession(btn.dataset.progRun));
+  grid.querySelectorAll("[data-run-prog]").forEach(btn => {
+    btn.addEventListener("click", () => startProgramSession(btn.dataset.runProg));
   });
-  grid.querySelectorAll("[data-prog-edit]").forEach(btn => {
-    btn.addEventListener("click", () => openProgramEditor(btn.dataset.progEdit));
+  grid.querySelectorAll("[data-edit-prog]").forEach(btn => {
+    btn.addEventListener("click", () => openProgramEditor(btn.dataset.editProg));
   });
-  grid.querySelectorAll("[data-prog-del]").forEach(btn => {
+  grid.querySelectorAll("[data-del-prog]").forEach(btn => {
     btn.addEventListener("click", () => {
-      const progId = btn.dataset.progDel;
-      if (btn.dataset.confirming !== "1") {
-        btn.dataset.confirming = "1";
-        btn.textContent = "Confirmer ?";
-        btn.classList.remove("btn-soft");
-        btn.classList.add("bg-rose-600", "text-white");
-        const prevTimer = Number(btn.dataset.confirmTimer || 0);
-        if (prevTimer) clearTimeout(prevTimer);
-        const t = setTimeout(() => {
-          btn.dataset.confirming = "0";
-          btn.textContent = "🗑";
-          btn.classList.remove("bg-rose-600", "text-white");
-          btn.classList.add("btn-soft");
+      const id = btn.dataset.delProg;
+      if (pendingDeleteProgramId !== id) {
+        pendingDeleteProgramId = id;
+        renderHomePrograms();
+        setTimeout(() => {
+          if (pendingDeleteProgramId === id) {
+            pendingDeleteProgramId = null;
+            renderHomePrograms();
+          }
         }, 4000);
-        btn.dataset.confirmTimer = String(t);
         return;
       }
-      const prevTimer = Number(btn.dataset.confirmTimer || 0);
-      if (prevTimer) clearTimeout(prevTimer);
-      deleteProgram(progId);
+      pendingDeleteProgramId = null;
+      userPrograms = userPrograms.filter(p => p.id !== id);
+      savePrefs();
+      renderHomePrograms();
+      showToast("Programme supprimé.", "info");
     });
   });
 }
 
-function deleteProgram(progId) {
-  const idx = userPrograms.findIndex(p => p.id === progId);
-  if (idx === -1) return;
-  const name = userPrograms[idx].name;
-  userPrograms.splice(idx, 1);
-  savePrefs();
-  scheduleCloudSave(true);
-  renderHomePrograms();
-  if (typeof showToast === "function") showToast(`Programme « ${name} » supprimé.`, "info");
-}
-
-function openProgramEditor(progId = null) {
+function openProgramEditor(programId = null) {
   if (!currentUser) {
-    if (typeof showToast === "function") showToast("Connectez-vous pour créer et enregistrer vos programmes.", "info");
-    openAuthModal();
+    showToast("Connectez-vous pour créer un programme.", "info");
+    openAuthModal("register");
     return;
   }
 
+  editingProgramId = programId;
+  const existing = programId ? userPrograms.find(p => p.id === programId) : null;
+  document.getElementById("programEditorTitle").textContent = existing ? "Modifier le programme" : "Nouveau programme";
+  document.getElementById("programNameInput").value = existing ? existing.name : "";
   const errBox = document.getElementById("programEditorError");
-  errBox.classList.add("hidden");
-  errBox.textContent = "";
+  if (errBox) { errBox.textContent = ""; errBox.classList.add("hidden"); }
 
-  if (progId) {
-    const existing = userPrograms.find(p => p.id === progId);
-    if (!existing) return;
-    editingProgramId = progId;
-    editingProgramDraft = JSON.parse(JSON.stringify(existing));
-    document.getElementById("programEditorTitle").textContent = "Modifier le programme";
+  if (existing && Array.isArray(existing.steps) && existing.steps.length) {
+    editingProgramSteps = JSON.parse(JSON.stringify(existing.steps));
   } else {
-    editingProgramId = null;
-    editingProgramDraft = {
-      id: `prog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      name: "",
-      streak: 0,
-      bestStreak: 0,
-      lastCompletedDay: null,
-      steps: [
-        {
-          id: `st_${Date.now().toString(36)}`,
-          exerciseType: "single_chord",
-          count: 3,
-          settings: captureExerciseSettings("single_chord")
-        }
-      ]
-    };
-    document.getElementById("programEditorTitle").textContent = "Nouveau programme";
+    editingProgramSteps = [
+      { mode: "single_chord", count: 3, settings: captureExerciseSettingsSnapshot("single_chord") }
+    ];
   }
 
-  document.getElementById("programNameInput").value = editingProgramDraft.name || "";
   renderProgramEditorSteps();
-  document.getElementById("programEditorModal").classList.remove("hidden");
+  document.getElementById("programEditorModal")?.classList.remove("hidden");
 }
 
 function closeProgramEditor() {
-  document.getElementById("programEditorModal").classList.add("hidden");
+  document.getElementById("programEditorModal")?.classList.add("hidden");
   editingProgramId = null;
-  editingProgramDraft = null;
 }
 
 function renderProgramEditorSteps() {
   const list = document.getElementById("programStepsList");
-  if (!list || !editingProgramDraft) return;
+  if (!list) return;
   list.innerHTML = "";
 
-  const exerciseOptionsHtml = Object.keys(VIEW_META)
-    .map(k => `<option value="${k}">${escapeHtml(VIEW_META[k].title)}</option>`)
+  const modeOptionsHtml = Object.entries(WORKSHOP_META)
+    .map(([id, m]) => `<option value="${id}">${escapeHtml(m.label)}</option>`)
     .join("");
 
-  editingProgramDraft.steps.forEach((step, idx) => {
+  editingProgramSteps.forEach((step, idx) => {
     const card = document.createElement("div");
     card.className = "theme-card-alt rounded-2xl p-3 space-y-2";
-
-    const topRow = document.createElement("div");
-    topRow.className = "flex flex-wrap items-center gap-2";
-
-    const numBadge = document.createElement("span");
-    numBadge.className = "badge-accent w-6 h-6 rounded-lg text-xs font-bold flex items-center justify-center shrink-0";
-    numBadge.textContent = String(idx + 1);
-
-    const exSelect = document.createElement("select");
-    exSelect.className = "input-theme rounded-xl px-2.5 py-1.5 text-xs sm:text-sm font-semibold flex-1 min-w-[160px]";
-    exSelect.innerHTML = exerciseOptionsHtml;
-    exSelect.value = step.exerciseType;
-    exSelect.addEventListener("change", () => {
-      step.exerciseType = exSelect.value;
-      step.settings = captureExerciseSettings(step.exerciseType);
-      renderProgramEditorSteps();
-    });
-
-    const countWrap = document.createElement("label");
-    countWrap.className = "flex items-center gap-1.5 text-xs font-semibold text-muted shrink-0";
-    countWrap.innerHTML = `<span>×</span>`;
-    const countInput = document.createElement("input");
-    countInput.type = "number";
-    countInput.min = "1";
-    countInput.max = "30";
-    countInput.value = String(step.count || 3);
-    countInput.className = "input-theme w-14 rounded-xl px-2 py-1.5 text-xs sm:text-sm text-center font-mono font-bold";
-    countInput.addEventListener("change", () => {
-      const val = Math.max(1, Math.min(30, parseInt(countInput.value, 10) || 1));
-      step.count = val;
-      countInput.value = String(val);
-    });
-    countWrap.appendChild(countInput);
-
-    topRow.append(numBadge, exSelect, countWrap);
-
-    const bottomRow = document.createElement("div");
-    bottomRow.className = "flex flex-wrap items-center justify-between gap-2 pt-0.5";
-
-    const summary = document.createElement("div");
-    summary.className = "text-[11px] sm:text-xs text-muted flex-1 min-w-[160px]";
-    summary.textContent = summarizeStepSettings(step);
-
-    const actions = document.createElement("div");
-    actions.className = "flex items-center gap-1 shrink-0";
-
-    const cfgBtn = document.createElement("button");
-    cfgBtn.type = "button";
-    cfgBtn.className = "btn-soft px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer";
-    cfgBtn.textContent = "⚙ Régler";
-    cfgBtn.addEventListener("click", () => openStepSettingsDrawer(idx));
-
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.className = "btn-soft w-7 h-7 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-35";
-    upBtn.textContent = "↑";
-    upBtn.disabled = idx === 0;
-    upBtn.addEventListener("click", () => {
-      if (idx === 0) return;
-      const tmp = editingProgramDraft.steps[idx - 1];
-      editingProgramDraft.steps[idx - 1] = editingProgramDraft.steps[idx];
-      editingProgramDraft.steps[idx] = tmp;
-      renderProgramEditorSteps();
-    });
-
-    const downBtn = document.createElement("button");
-    downBtn.type = "button";
-    downBtn.className = "btn-soft w-7 h-7 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-35";
-    downBtn.textContent = "↓";
-    downBtn.disabled = idx === editingProgramDraft.steps.length - 1;
-    downBtn.addEventListener("click", () => {
-      if (idx >= editingProgramDraft.steps.length - 1) return;
-      const tmp = editingProgramDraft.steps[idx + 1];
-      editingProgramDraft.steps[idx + 1] = editingProgramDraft.steps[idx];
-      editingProgramDraft.steps[idx] = tmp;
-      renderProgramEditorSteps();
-    });
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-soft w-7 h-7 rounded-lg text-xs font-bold cursor-pointer disabled:opacity-35";
-    delBtn.textContent = "✕";
-    delBtn.disabled = editingProgramDraft.steps.length <= 1;
-    delBtn.addEventListener("click", () => {
-      if (editingProgramDraft.steps.length <= 1) return;
-      editingProgramDraft.steps.splice(idx, 1);
-      renderProgramEditorSteps();
-    });
-
-    actions.append(cfgBtn, upBtn, downBtn, delBtn);
-    bottomRow.append(summary, actions);
-    card.append(topRow, bottomRow);
+    card.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="badge-accent w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold shrink-0">${idx + 1}</span>
+        <select data-step-mode="${idx}" class="input-theme flex-1 min-w-[160px] rounded-xl px-2.5 py-1.5 text-xs sm:text-sm font-semibold">
+          ${modeOptionsHtml}
+        </select>
+        <label class="flex items-center gap-1 text-xs text-muted shrink-0">
+          <span>Rép.</span>
+          <input type="number" min="1" max="20" value="${Number(step.count) || 3}" data-step-count="${idx}" class="input-theme w-14 rounded-xl px-2 py-1.5 text-xs text-center font-mono font-semibold" />
+        </label>
+        <button type="button" data-step-cfg="${idx}" class="btn-soft px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer">⚙ Régler</button>
+        <div class="flex items-center gap-1">
+          <button type="button" data-step-up="${idx}" ${idx === 0 ? "disabled" : ""} class="btn-soft w-7 h-7 rounded-lg text-xs cursor-pointer disabled:opacity-35">↑</button>
+          <button type="button" data-step-down="${idx}" ${idx === editingProgramSteps.length - 1 ? "disabled" : ""} class="btn-soft w-7 h-7 rounded-lg text-xs cursor-pointer disabled:opacity-35">↓</button>
+          <button type="button" data-step-remove="${idx}" ${editingProgramSteps.length <= 1 ? "disabled" : ""} class="btn-soft w-7 h-7 rounded-lg text-xs cursor-pointer disabled:opacity-35">✕</button>
+        </div>
+      </div>
+      <div class="text-[11px] text-muted pl-8">${escapeHtml(summarizeStepSettings(step))}</div>
+    `;
     list.appendChild(card);
+    const sel = card.querySelector(`[data-step-mode="${idx}"]`);
+    if (sel) sel.value = step.mode;
+  });
+
+  list.querySelectorAll("[data-step-mode]").forEach(sel => {
+    sel.addEventListener("change", () => {
+      const idx = Number(sel.dataset.stepMode);
+      const newMode = sel.value;
+      editingProgramSteps[idx].mode = newMode;
+      editingProgramSteps[idx].settings = captureExerciseSettingsSnapshot(newMode);
+      renderProgramEditorSteps();
+    });
+  });
+
+  list.querySelectorAll("[data-step-count]").forEach(inp => {
+    inp.addEventListener("change", () => {
+      const idx = Number(inp.dataset.stepCount);
+      editingProgramSteps[idx].count = Math.min(20, Math.max(1, Number(inp.value) || 1));
+      inp.value = String(editingProgramSteps[idx].count);
+      renderProgramEditorSteps();
+    });
+  });
+
+  list.querySelectorAll("[data-step-cfg]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.stepCfg);
+      openExerciseDrawerForProgramStep(idx);
+    });
+  });
+
+  list.querySelectorAll("[data-step-up]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.stepUp);
+      if (idx <= 0) return;
+      [editingProgramSteps[idx - 1], editingProgramSteps[idx]] = [editingProgramSteps[idx], editingProgramSteps[idx - 1]];
+      renderProgramEditorSteps();
+    });
+  });
+
+  list.querySelectorAll("[data-step-down]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.stepDown);
+      if (idx >= editingProgramSteps.length - 1) return;
+      [editingProgramSteps[idx], editingProgramSteps[idx + 1]] = [editingProgramSteps[idx + 1], editingProgramSteps[idx]];
+      renderProgramEditorSteps();
+    });
+  });
+
+  list.querySelectorAll("[data-step-remove]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.stepRemove);
+      if (editingProgramSteps.length <= 1) return;
+      editingProgramSteps.splice(idx, 1);
+      renderProgramEditorSteps();
+    });
   });
 }
 
-function openStepSettingsDrawer(stepIdx) {
-  if (!editingProgramDraft || !editingProgramDraft.steps[stepIdx]) return;
-  const step = editingProgramDraft.steps[stepIdx];
-  savedLiveSettingsSnapshot = captureAllLiveSettings();
-  editingProgramStepIndex = stepIdx;
-
-  applyExerciseSettings(step.exerciseType, step.settings);
-  document.getElementById("exerciseDrawerTitle").textContent = `Étape ${stepIdx + 1} — ${VIEW_META[step.exerciseType].title}`;
-  document.querySelectorAll(".ex-settings-pane").forEach(p => p.classList.toggle("hidden", p.id !== `settings-${step.exerciseType}`));
-  document.getElementById("applyExerciseSettingsBtn").textContent = "Enregistrer dans l'étape";
-  openDrawer("exerciseDrawer", "exerciseDrawerBackdrop");
-}
-
-function finishStepSettingsDrawer(saveStep) {
-  if (editingProgramStepIndex === null) return;
-  if (saveStep && editingProgramDraft && editingProgramDraft.steps[editingProgramStepIndex]) {
-    const step = editingProgramDraft.steps[editingProgramStepIndex];
-    step.settings = captureExerciseSettings(step.exerciseType);
-  }
-  editingProgramStepIndex = null;
-  if (savedLiveSettingsSnapshot) {
-    restoreAllLiveSettings(savedLiveSettingsSnapshot);
-    savedLiveSettingsSnapshot = null;
-  }
-  document.getElementById("applyExerciseSettingsBtn").textContent = "Appliquer et lancer un nouvel exercice";
-  renderProgramEditorSteps();
-}
-
-function saveProgramFromEditor() {
-  if (!editingProgramDraft) return;
-  const name = (document.getElementById("programNameInput").value || "").trim();
+function saveCurrentProgramFromEditor() {
+  const name = (document.getElementById("programNameInput")?.value || "").trim();
   const errBox = document.getElementById("programEditorError");
-
   if (!name) {
-    errBox.textContent = "Veuillez donner un nom à votre programme.";
-    errBox.classList.remove("hidden");
+    if (errBox) {
+      errBox.textContent = "Veuillez donner un nom à votre programme.";
+      errBox.classList.remove("hidden");
+    }
     return;
   }
-  if (!editingProgramDraft.steps.length) {
-    errBox.textContent = "Ajoutez au moins une étape au programme.";
-    errBox.classList.remove("hidden");
+  if (!editingProgramSteps.length) {
+    if (errBox) {
+      errBox.textContent = "Ajoutez au moins une étape.";
+      errBox.classList.remove("hidden");
+    }
     return;
   }
 
-  editingProgramDraft.name = name;
   if (editingProgramId) {
     const idx = userPrograms.findIndex(p => p.id === editingProgramId);
-    if (idx !== -1) userPrograms[idx] = editingProgramDraft;
+    if (idx >= 0) {
+      userPrograms[idx] = {
+        ...userPrograms[idx],
+        name,
+        steps: JSON.parse(JSON.stringify(editingProgramSteps))
+      };
+    }
   } else {
-    userPrograms.push(editingProgramDraft);
+    userPrograms.push({
+      id: `prog_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      name,
+      steps: JSON.parse(JSON.stringify(editingProgramSteps)),
+      streak: 0,
+      lastCompletedDate: null,
+      lastScore: null
+    });
   }
 
   savePrefs();
-  scheduleCloudSave(true);
-  closeProgramEditor();
   renderHomePrograms();
-  if (typeof showToast === "function") showToast(`Programme « ${name} » enregistré.`, "ok");
+  closeProgramEditor();
+  showToast("Programme enregistré.", "ok");
 }
 
-/* --- Exécution d'un programme (Mode Séance) --- */
 function updateProgramSessionPill() {
   const pill = document.getElementById("programSessionPill");
   const label = document.getElementById("programSessionLabel");
+  const exitBtn = document.getElementById("exitProgramSessionBtn");
   if (!pill || !label) return;
+
   if (!activeProgramSession) {
     pill.classList.add("hidden");
-    pill.classList.remove("flex");
+    pill.classList.remove("inline-flex");
     return;
   }
-  const prog = activeProgramSession.program;
-  const stepIdx = activeProgramSession.stepIndex;
-  const step = prog.steps[stepIdx];
-  const curRep = Math.min(step.count, activeProgramSession.repIndex + 1);
-  label.textContent = `${prog.name} · Étape ${stepIdx + 1}/${prog.steps.length} · ${curRep}/${step.count}`;
+  const s = activeProgramSession;
+  const step = s.program.steps[s.stepIndex];
+  const stepDone = Math.min(step ? step.count : 0, s.stepDone + 1);
+  label.textContent = `${s.program.name} · Étape ${s.stepIndex + 1}/${s.program.steps.length} (${stepDone}/${step ? step.count : 0})`;
   pill.classList.remove("hidden");
-  pill.classList.add("flex");
+  pill.classList.add("inline-flex");
+  if (exitBtn) exitBtn.textContent = exitProgramArmed ? "Quitter ?" : "Quitter";
 }
 
-async function startProgramSession(progId) {
-  const prog = userPrograms.find(p => p.id === progId);
+function startProgramSession(programId) {
+  const prog = userPrograms.find(p => p.id === programId);
   if (!prog || !prog.steps || !prog.steps.length) return;
 
-  if (programTransitionTimer) {
-    clearTimeout(programTransitionTimer);
-    programTransitionTimer = null;
-  }
-  document.getElementById("programTransitionModal").classList.add("hidden");
-  document.getElementById("programSummaryModal").classList.add("hidden");
-
-  if (!savedPreProgramSettings) {
-    savedPreProgramSettings = captureAllLiveSettings();
-  }
-
+  exitProgramArmed = false;
   activeProgramSession = {
+    programId: prog.id,
     program: JSON.parse(JSON.stringify(prog)),
     stepIndex: 0,
-    repIndex: 0,
+    stepDone: 0,
     startedAt: Date.now(),
-    awaitingTransition: false,
-    completionRecorded: false,
-    lastSeenTotal: 0,
-    lastSeenOk: 0,
-    stepResults: prog.steps.map(st => ({
-      exerciseType: st.exerciseType,
-      target: Number(st.count) || 1,
-      done: 0,
-      ok: 0
-    }))
+    stepResults: prog.steps.map(st => ({ mode: st.mode, target: st.count, ok: 0, total: 0 })),
+    waitingTransition: false
   };
-
-  await enterProgramStep(0);
+  launchCurrentProgramStep();
 }
 
-async function enterProgramStep(stepIdx) {
+function launchCurrentProgramStep() {
   if (!activeProgramSession) return;
-  const step = activeProgramSession.program.steps[stepIdx];
-  if (!step) return;
-
-  activeProgramSession.stepIndex = stepIdx;
-  activeProgramSession.repIndex = 0;
-  activeProgramSession.awaitingTransition = false;
-
-  applyExerciseSettings(step.exerciseType, step.settings);
-  switchView(step.exerciseType, true);
-
-  const sc = scores[step.exerciseType] || { ok: 0, total: 0 };
-  activeProgramSession.lastSeenTotal = sc.total;
-  activeProgramSession.lastSeenOk = sc.ok;
+  const step = activeProgramSession.program.steps[activeProgramSession.stepIndex];
+  if (!step) {
+    finishProgramSession();
+    return;
+  }
+  activeProgramSession.waitingTransition = false;
+  applyExerciseSettingsSnapshot(step.settings);
+  snapshotScoresForTrack();
   updateProgramSessionPill();
-  await startNewExercise();
+  switchView(step.mode);
 }
 
-function handleProgramProgressCheck() {
-  if (!activeProgramSession || activeProgramSession.awaitingTransition) return;
+function snapshotScoresForTrack() {
+  lastScoreTrack = {};
+  for (const k of Object.keys(scores)) {
+    lastScoreTrack[k] = { ok: scores[k].ok, total: scores[k].total };
+  }
+}
+
+function handleProgramProgressTick(mode) {
+  if (!activeProgramSession || activeProgramSession.waitingTransition) return;
   const step = activeProgramSession.program.steps[activeProgramSession.stepIndex];
-  if (!step || currentView !== step.exerciseType) return;
+  if (!step || step.mode !== mode) return;
 
-  const sc = scores[step.exerciseType];
-  if (!sc || sc.total <= activeProgramSession.lastSeenTotal) return;
+  const prev = lastScoreTrack[mode] || { ok: 0, total: 0 };
+  const dTotal = scores[mode].total - prev.total;
+  const dOk = scores[mode].ok - prev.ok;
+  if (dTotal <= 0) return;
 
-  const deltaTotal = sc.total - activeProgramSession.lastSeenTotal;
-  const deltaOk = Math.max(0, sc.ok - activeProgramSession.lastSeenOk);
-  activeProgramSession.lastSeenTotal = sc.total;
-  activeProgramSession.lastSeenOk = sc.ok;
-
+  lastScoreTrack[mode] = { ok: scores[mode].ok, total: scores[mode].total };
   const res = activeProgramSession.stepResults[activeProgramSession.stepIndex];
-  res.done += deltaTotal;
-  res.ok += deltaOk;
-
-  // En dépistage de fautes (essai unique), chaque exercice fait avancer l'étape.
-  // Dans tous les autres ateliers, seules les réussites font progresser le compteur.
-  const isFaultsStep = step.exerciseType === "faults";
-  const progressCount = isFaultsStep ? res.done : res.ok;
-  activeProgramSession.repIndex = progressCount;
+  res.total += dTotal;
+  res.ok += Math.max(0, dOk);
+  activeProgramSession.stepDone += dTotal;
   updateProgramSessionPill();
 
-  if (!isFaultsStep && deltaOk === 0 && typeof showToast === "function") {
-    showToast("Exercice passé : il ne compte pas dans l'avancement du programme.", "info");
-  }
-
-  if (progressCount >= step.count) {
-    activeProgramSession.awaitingTransition = true;
+  if (activeProgramSession.stepDone >= step.count) {
     clearAllTimers();
-    if (programTransitionTimer) clearTimeout(programTransitionTimer);
-    programTransitionTimer = setTimeout(() => {
-      programTransitionTimer = null;
+    activeProgramSession.waitingTransition = true;
+    const isLast = activeProgramSession.stepIndex >= activeProgramSession.program.steps.length - 1;
+    setTimeout(() => {
       if (!activeProgramSession) return;
-      const nextIdx = activeProgramSession.stepIndex + 1;
-      if (nextIdx < activeProgramSession.program.steps.length) {
-        showProgramTransitionModal(nextIdx);
-      } else {
-        showProgramSummaryModal();
-      }
+      if (isLast) finishProgramSession();
+      else showProgramTransitionModal();
     }, 950);
   }
 }
 
-function showProgramTransitionModal(nextIdx) {
+function showProgramTransitionModal() {
   if (!activeProgramSession) return;
-  const prevRes = activeProgramSession.stepResults[nextIdx - 1];
-  const nextStep = activeProgramSession.program.steps[nextIdx];
-  const totalSteps = activeProgramSession.program.steps.length;
+  const prevStep = activeProgramSession.program.steps[activeProgramSession.stepIndex];
+  const nextStep = activeProgramSession.program.steps[activeProgramSession.stepIndex + 1];
+  const prevRes = activeProgramSession.stepResults[activeProgramSession.stepIndex];
+  const prevMeta = WORKSHOP_META[prevStep.mode] || { label: prevStep.mode };
+  const nextMeta = WORKSHOP_META[nextStep.mode] || { label: nextStep.mode };
 
   document.getElementById("progTransCompletedText").textContent =
-    `Étape ${nextIdx}/${totalSteps} terminée · Score : ${prevRes.ok} / ${prevRes.done}`;
-  document.getElementById("progTransNextTitle").textContent =
-    `Étape ${nextIdx + 1}/${totalSteps} : ${VIEW_META[nextStep.exerciseType].title}`;
-  document.getElementById("progTransNextMeta").textContent =
-    `${nextStep.count} exercice(s) · ${summarizeStepSettings(nextStep)}`;
-
-  document.getElementById("programTransitionModal").classList.remove("hidden");
+    `Étape ${activeProgramSession.stepIndex + 1} terminée : ${prevMeta.label} (${prevRes.ok}/${prevRes.total})`;
+  document.getElementById("progTransNextTitle").textContent = `Suivante : ${nextMeta.label}`;
+  document.getElementById("progTransNextMeta").textContent = summarizeStepSettings(nextStep);
+  document.getElementById("programTransitionModal")?.classList.remove("hidden");
 }
 
-function showProgramSummaryModal() {
+function finishProgramSession() {
   if (!activeProgramSession) return;
-  const prog = activeProgramSession.program;
-  const results = activeProgramSession.stepResults;
-  const totalOk = results.reduce((s, r) => s + r.ok, 0);
-  const totalDone = results.reduce((s, r) => s + r.done, 0);
-  const elapsedSec = Math.max(1, Math.round((Date.now() - activeProgramSession.startedAt) / 1000));
-  const min = Math.floor(elapsedSec / 60);
-  const sec = elapsedSec % 60;
-  const durStr = min > 0 ? `${min} min ${String(sec).padStart(2, "0")} s` : `${sec} s`;
+  const sess = activeProgramSession;
+  const elapsedMin = Math.max(1, Math.round((Date.now() - sess.startedAt) / 60000));
+  const totalOk = sess.stepResults.reduce((a, r) => a + r.ok, 0);
+  const totalEx = sess.stepResults.reduce((a, r) => a + r.total, 0);
 
-  let streakRes = null;
-  if (!activeProgramSession.completionRecorded) {
-    activeProgramSession.completionRecorded = true;
-    streakRes = recordProgramCompletion(prog.id, totalOk, totalDone);
-  } else {
-    const liveProg = userPrograms.find(p => p.id === prog.id);
-    streakRes = { ...getProgramStreakInfo(liveProg), counted: totalOk > 0 };
-  }
-
-  document.getElementById("progSumTitle").textContent = prog.name;
-  document.getElementById("progSumGlobalScore").textContent = `${totalOk} / ${totalDone}`;
-  document.getElementById("progSumDuration").textContent = durStr;
-
-  const streakEl = document.getElementById("progSumStreak");
-  const streakSubEl = document.getElementById("progSumStreakSub");
-  if (streakEl && streakRes) {
-    const sCount = streakRes.activeStreak || 0;
-    streakEl.textContent = `🔥 ${sCount} j`;
-    if (streakSubEl) {
-      if (!streakRes.counted) {
-        streakSubEl.textContent = "Réussissez au moins 1 ex.";
-      } else if (streakRes.bestStreak > sCount) {
-        streakSubEl.textContent = `Record : ${streakRes.bestStreak} j`;
-      } else {
-        streakSubEl.textContent = sCount > 1 ? "Sans interruption !" : "Série lancée !";
-      }
+  const progRef = userPrograms.find(p => p.id === sess.programId);
+  let streakVal = 1;
+  let streakSub = "Première séance complétée";
+  if (progRef) {
+    const today = getTodayKey();
+    const yesterday = getYesterdayKey();
+    if (progRef.lastCompletedDate === today) {
+      streakVal = progRef.streak || 1;
+      streakSub = "Déjà validé aujourd'hui";
+    } else if (progRef.lastCompletedDate === yesterday) {
+      streakVal = (progRef.streak || 0) + 1;
+      streakSub = "Série prolongée !";
+    } else {
+      streakVal = 1;
+      streakSub = "Nouvelle série démarrée";
     }
+    progRef.streak = streakVal;
+    progRef.lastCompletedDate = today;
+    progRef.lastScore = { ok: totalOk, total: totalEx };
+    savePrefs();
+    renderHomePrograms();
   }
 
-  const listEl = document.getElementById("progSumStepsList");
-  listEl.innerHTML = "";
-  results.forEach((r, idx) => {
-    const row = document.createElement("div");
-    row.className = "theme-card-alt rounded-xl px-3 py-2 flex items-center justify-between gap-2";
-    row.innerHTML = `
-      <span class="truncate"><strong>${idx + 1}.</strong> ${escapeHtml(VIEW_META[r.exerciseType].title)}</span>
-      <span class="font-mono font-bold shrink-0">${r.ok} / ${r.done}</span>
-    `;
-    listEl.appendChild(row);
-  });
+  document.getElementById("progSumTitle").textContent = sess.program.name;
+  document.getElementById("progSumGlobalScore").textContent = `${totalOk} / ${totalEx}`;
+  document.getElementById("progSumDuration").textContent = `${elapsedMin} min`;
+  document.getElementById("progSumStreak").textContent = `🔥 ${streakVal} j`;
+  document.getElementById("progSumStreakSub").textContent = streakSub;
 
-  document.getElementById("programSummaryModal").classList.remove("hidden");
-}
-
-function resetExitProgramBtnState() {
-  if (exitProgramConfirmTimer) {
-    clearTimeout(exitProgramConfirmTimer);
-    exitProgramConfirmTimer = null;
+  const list = document.getElementById("progSumStepsList");
+  if (list) {
+    list.innerHTML = "";
+    sess.stepResults.forEach((r, idx) => {
+      const m = WORKSHOP_META[r.mode] || { label: r.mode };
+      const row = document.createElement("div");
+      row.className = "theme-card-alt rounded-xl px-3 py-2 flex items-center justify-between gap-2";
+      row.innerHTML = `<span>${idx + 1}. ${escapeHtml(m.label)}</span><span class="font-mono font-semibold">${r.ok} / ${r.total}</span>`;
+      list.appendChild(row);
+    });
   }
-  const btn = document.getElementById("exitProgramSessionBtn");
-  if (btn) {
-    btn.dataset.confirming = "0";
-    btn.textContent = "Quitter";
-    btn.classList.remove("bg-rose-600", "text-white");
-    btn.classList.add("btn-soft");
+
+  const finishedId = sess.programId;
+  activeProgramSession = null;
+  updateProgramSessionPill();
+  const modal = document.getElementById("programSummaryModal");
+  if (modal) {
+    modal.dataset.lastProgramId = finishedId;
+    modal.classList.remove("hidden");
   }
 }
 
 function exitProgramSession(returnHome = true) {
-  resetExitProgramBtnState();
-  if (programTransitionTimer) {
-    clearTimeout(programTransitionTimer);
-    programTransitionTimer = null;
-  }
   clearAllTimers();
-  if (isCapturingLoop) abortCaptureFlag = true;
-
-  document.getElementById("programTransitionModal").classList.add("hidden");
-  document.getElementById("programSummaryModal").classList.add("hidden");
-
+  abortCaptureFlag = true;
+  exitProgramArmed = false;
   activeProgramSession = null;
-  if (savedPreProgramSettings) {
-    restoreAllLiveSettings(savedPreProgramSettings);
-    savedPreProgramSettings = null;
-  }
+  document.getElementById("programTransitionModal")?.classList.add("hidden");
+  document.getElementById("programSummaryModal")?.classList.add("hidden");
   updateProgramSessionPill();
   if (returnHome) switchView("home");
 }
 
-/* --- Apparence & Préférences --- */
-const THEME_META_COLORS = {
-  paper: "#f8fafc",
-  ivory: "#f6f1e7",
-  slate: "#111827",
-  night: "#070b14"
-};
+/* =========================================================================
+   CATALOGUE VISUEL SUR PORTÉE (RÉPERTOIRE + MARCHES HARMONIQUES)
+   ========================================================================= */
+function getModalFilteredCatalog() {
+  const q = (document.getElementById("repSearchInput")?.value || "").trim().toLowerCase();
+  const comp = document.getElementById("repModalComposer")?.value || "ALL";
+  const style = document.getElementById("repModalStyle")?.value || "ALL";
+  const mode = document.getElementById("repModalMode")?.value || "ALL";
 
-function applyAppearance(theme, accent, font, staffSize) {
-  const root = document.documentElement;
-  if (theme) {
-    root.dataset.theme = theme;
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme && THEME_META_COLORS[theme]) {
-      metaTheme.setAttribute("content", THEME_META_COLORS[theme]);
+  return getAllCatalogProgressions().filter(p => {
+    if (comp !== "ALL" && p.composer !== comp) return false;
+    if (style !== "ALL" && p.style !== style) return false;
+    if (mode !== "ALL" && p.mode !== mode) return false;
+    if (repModalOnlySelected && !isProgChecked(p)) return false;
+    if (q) {
+      const hay = `${p.title} ${p.composer} ${p.work} ${p.style} ${p.location}`.toLowerCase();
+      if (!hay.includes(q)) return false;
     }
-  }
-  if (accent) root.dataset.accent = accent;
-  if (font) {
-    root.dataset.font = font;
-    const fontSel = document.getElementById("uiFontSelect");
-    if (fontSel) fontSel.value = font;
-    if (typeof currentView !== "undefined" && currentView !== "home" && typeof renderMainStaff === "function") {
-      renderMainStaff();
-    }
-  }
-  if (staffSize) {
-    root.dataset.staff = staffSize;
-    const staffSel = document.getElementById("uiStaffSizeSelect");
-    if (staffSel) staffSel.value = staffSize;
-    if (typeof currentView !== "undefined" && currentView !== "home" && typeof renderMainStaff === "function") {
-      renderMainStaff();
-    }
-  }
-  savePrefs();
+    return true;
+  });
 }
 
-function savePrefs() {
-  if (isApplyingRemoteState || editingProgramStepIndex !== null) return;
-  try {
-    const prefs = collectCurrentPrefs();
-    localStorage.setItem(getActivePrefsStorageKey(), JSON.stringify(prefs));
-    scheduleCloudSave(false);
-  } catch (_) {}
+function updateRepertoireModalCounters(filteredCount) {
+  const all = getAllCatalogProgressions();
+  const checkedTotal = all.filter(p => isProgChecked(p)).length;
+  const badge = document.getElementById("repModalCountBadge");
+  const info = document.getElementById("repModalFilteredInfo");
+  const footer = document.getElementById("repModalFooterSummary");
+  if (badge) badge.textContent = `${checkedTotal} / ${all.length}`;
+  if (info) info.textContent = `${filteredCount} affichée(s)`;
+  if (footer) footer.textContent = `${selectedRepertoireIds.size} répertoire · ${selectedMarcheIds.size} marche(s) sélectionnée(s)`;
 }
 
-function loadPrefs() {
-  try {
-    const raw = localStorage.getItem(getActivePrefsStorageKey());
-    if (!raw) return;
-    applyPrefsObject(JSON.parse(raw));
-  } catch (_) {}
-}
-
-/* --- Répertoire de progressions (lu depuis js/repertoire.js) & Catalogue visuel --- */
-function getFilteredRepertoireProgressions() {
-  const comp = document.getElementById("progFilterComposer").value;
-  const style = document.getElementById("progFilterStyle").value;
-  const work = document.getElementById("progFilterWork").value;
-  const base = REPERTOIRE_PROGRESSIONS.filter(p =>
-    (!comp || comp === "ALL" || p.composer === comp) &&
-    (!style || style === "ALL" || p.style === style) &&
-    (!work || work === "ALL" || p.work === work)
-  );
-  if (selectedRepertoireIds.size > 0) {
-    const picked = base.filter(p => selectedRepertoireIds.has(p.id));
-    if (picked.length > 0) return picked;
-  }
-  return base;
-}
-
-function updateRepertoireCountIndicators() {
-  const total = REPERTOIRE_PROGRESSIONS.length;
-  const sel = selectedRepertoireIds.size;
-  const matchEl = document.getElementById("progCustomMatchCount");
-  if (matchEl) {
-    matchEl.textContent = `${getFilteredRepertoireProgressions().length} progression(s) active(s) (${sel}/${total} cochée(s) dans le catalogue).`;
-  }
-}
-
-function syncProgSourceUI(source) {
-  const isCustom = source === "custom";
-  document.getElementById("progRandomOptions").classList.toggle("hidden", isCustom);
-  document.getElementById("progCustomOptions").classList.toggle("hidden", !isCustom);
-  updateRepertoireCountIndicators();
-}
-
-function populateProgFilters() {
-  const fillSel = (id, values, allLabel = "Tous") => {
-    const sel = document.getElementById(id);
-    if (!sel) return;
-    const cur = sel.value || "ALL";
-    sel.innerHTML = `<option value="ALL">${allLabel}</option>`;
-    Array.from(new Set(values.filter(Boolean))).sort().forEach(v => {
-      const o = document.createElement("option");
-      o.value = v;
-      o.textContent = v;
-      sel.appendChild(o);
-    });
-    if (Array.from(sel.options).some(o => o.value === cur)) sel.value = cur;
-  };
-  fillSel("progFilterComposer", REPERTOIRE_PROGRESSIONS.map(p => p.composer));
-  fillSel("progFilterStyle", REPERTOIRE_PROGRESSIONS.map(p => p.style));
-  fillSel("progFilterWork", REPERTOIRE_PROGRESSIONS.map(p => p.work));
-  fillSel("repModalComposer", REPERTOIRE_PROGRESSIONS.map(p => p.composer), "Tous les compositeurs");
-  fillSel("repModalStyle", REPERTOIRE_PROGRESSIONS.map(p => p.style), "Tous les styles");
-  updateRepertoireCountIndicators();
-}
-
-function renderRepertoirePreviewStaff(svg, prog) {
-  if (!svg || !prog || svg.dataset.rendered === "1") return;
-  const refKey = prog.refKeyObj || (prog.mode === "minor"
-    ? (ALL_KEYS.find(k => k.id === "A_min") || ALL_KEYS[0])
-    : (ALL_KEYS.find(k => k.id === "C_maj") || ALL_KEYS[0]));
-
-  const cols = prog.voicings.map((midis, idx) => {
+function renderCatalogPreviewIntoSvg(svg, prog) {
+  if (!svg || !prog || typeof renderStaffIntoSvg !== "function") return;
+  const refKey = prog.refKeyObj || activeKeyObj;
+  const columns = prog.voicings.map((midis, idx) => {
     const info = identifyChordFromMidis(midis, refKey);
     return {
       midis,
@@ -1803,98 +1630,22 @@ function renderRepertoirePreviewStaff(svg, prog) {
       subTitle: info.inversionName,
       noteColor: "#0f172a",
       titleColor: "#0f172a",
-      subColor: "#64748b",
       drawStems: true,
       drawBarline: idx > 0
     };
   });
-
   renderStaffIntoSvg(svg, {
-    columns: cols,
+    columns,
     singleClef: null,
-    showLyrics: false,
-    keySigFifths: refKey.fifths || 0,
-    keyObj: refKey,
-    trackCourtesyAccidentals: true
+    keySigFifths: 0,
+    keyObj: { ...refKey, fifths: 0 },
+    trackCourtesyAccidentals: true,
+    maxWidth: 820
   });
   svg.dataset.rendered = "1";
 }
 
-function buildImslpUrl(prog) {
-  if (!prog) return "https://imslp.org/";
-  if (prog.scoreRef && /^https?:\/\//i.test(prog.scoreRef)) {
-    return prog.scoreRef;
-  }
-  const composerParts = String(prog.composer || "").trim().split(/\s+/);
-  const lastName = composerParts.length ? composerParts[composerParts.length - 1] : "";
-  const workStr = String(prog.work || prog.title || "").trim();
-  const catMatch = workStr.match(/\b(BWV|K\.|KV|Op\.|Hob\.|D\.|RV|HWV|S\.|L\.|Wq\.)\s*\d+[a-z]?/i);
-  const query = catMatch
-    ? `${lastName} ${catMatch[0].replace(/\s+/g, " ")}`.trim()
-    : `${lastName} ${workStr}`.trim();
-  return `https://www.google.com/search?q=${encodeURIComponent(`site:imslp.org ${query}`)}`;
-}
-
-function buildRepertoireInfoHtml(prog, includeHeader = false) {
-  const imslpUrl = buildImslpUrl(prog);
-  const origKey = prog.refKeyObj ? prog.refKeyObj.label : (prog.mode === "minor" ? "Mineur" : "Majeur");
-  const isLocalImage = Boolean(prog.scoreRef && !/^https?:\/\//i.test(prog.scoreRef));
-
-  const headerHtml = includeHeader
-    ? `<div class="font-semibold">${escapeHtml(prog.composer || "—")} — ${escapeHtml(prog.work || prog.title)} <span class="text-muted font-normal">(tonalité d'origine : ${escapeHtml(origKey)})</span></div>`
-    : "";
-
-  const locHtml = prog.location
-    ? `<div class="text-muted">${includeHeader ? "" : "<strong>Emplacement :</strong> "}${escapeHtml(prog.location)}</div>`
-    : `<div class="text-muted">Extrait issu du répertoire harmonique.</div>`;
-
-  const imgHtml = isLocalImage
-    ? `<div class="pt-1.5"><img src="${escapeHtml(prog.scoreRef)}" alt="Extrait de partition" class="max-w-full rounded-lg border" style="border-color: var(--border-color);" onerror="this.style.display='none'" /></div>`
-    : "";
-
-  const linkHtml = `
-    <div class="pt-1">
-      <a href="${escapeHtml(imslpUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 font-semibold underline underline-offset-2 hover:opacity-80" style="color: var(--accent);">
-        <span>📄 Voir la partition sur IMSLP</span><span aria-hidden="true">↗</span>
-      </a>
-    </div>
-  `;
-
-  return `${headerHtml}${locHtml}${linkHtml}${imgHtml}`;
-}
-
-function getModalFilteredProgressions() {
-  const q = (document.getElementById("repSearchInput").value || "").trim().toLowerCase();
-  const comp = document.getElementById("repModalComposer").value;
-  const style = document.getElementById("repModalStyle").value;
-  const mode = document.getElementById("repModalMode").value;
-
-  return REPERTOIRE_PROGRESSIONS.filter(p => {
-    if (repModalOnlySelected && !selectedRepertoireIds.has(p.id)) return false;
-    if (comp && comp !== "ALL" && p.composer !== comp) return false;
-    if (style && style !== "ALL" && p.style !== style) return false;
-    if (mode && mode !== "ALL" && p.mode !== mode) return false;
-    if (q) {
-      const hay = `${p.title} ${p.composer} ${p.work} ${p.style}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-}
-
-function updateRepModalHeaderAndFooter(shownCount) {
-  const total = REPERTOIRE_PROGRESSIONS.length;
-  const sel = selectedRepertoireIds.size;
-  document.getElementById("repModalCountBadge").textContent = `${sel} / ${total} cochée(s)`;
-  document.getElementById("repModalFilteredInfo").textContent = `${shownCount} affichée(s) sur ${total}`;
-  document.getElementById("repModalFooterSummary").textContent =
-    sel > 0
-      ? `${sel} progression(s) sélectionnée(s) pour le tirage du répertoire.`
-      : "Aucune progression cochée (toutes seront utilisées par défaut).";
-  updateRepertoireCountIndicators();
-}
-
-function renderRepertoireCatalog() {
+function renderRepertoireModalList() {
   const listEl = document.getElementById("repModalList");
   if (!listEl) return;
   if (repStaffObserver) {
@@ -1902,12 +1653,12 @@ function renderRepertoireCatalog() {
     repStaffObserver = null;
   }
 
-  const items = getModalFilteredProgressions();
+  const items = getModalFilteredCatalog();
+  updateRepertoireModalCounters(items.length);
   listEl.innerHTML = "";
-  updateRepModalHeaderAndFooter(items.length);
 
   if (!items.length) {
-    listEl.innerHTML = `<div class="text-center py-10 text-sm text-muted">Aucune progression ne correspond à vos filtres.</div>`;
+    listEl.innerHTML = `<div class="theme-card-alt rounded-2xl p-6 text-center text-sm text-muted">Aucune progression ne correspond à vos filtres.</div>`;
     return;
   }
 
@@ -1917,1034 +1668,854 @@ function renderRepertoireCatalog() {
       entries.forEach(entry => {
         if (entry.isIntersecting) {
           const svg = entry.target;
-          const prog = REPERTOIRE_PROGRESSIONS.find(p => p.id === svg.dataset.progId);
-          if (prog) renderRepertoirePreviewStaff(svg, prog);
+          if (svg.dataset.rendered !== "1") {
+            const prog = getAllCatalogProgressions().find(p => p.id === svg.dataset.progId);
+            if (prog) renderCatalogPreviewIntoSvg(svg, prog);
+          }
           repStaffObserver.unobserve(svg);
         }
       });
-    }, { root: listEl, rootMargin: "240px 0px" });
+    }, { root: listEl, rootMargin: "220px 0px" });
   }
 
   items.forEach(prog => {
-    const isChecked = selectedRepertoireIds.has(prog.id);
+    const checked = isProgChecked(prog);
+    const isMarch = prog.category === "march";
     const card = document.createElement("div");
-    card.className = `rounded-2xl border p-3 sm:p-4 space-y-2.5 transition ${isChecked ? "theme-card" : "theme-card-alt opacity-80"}`;
-    if (isChecked) card.style.borderColor = "var(--accent)";
-
-    const header = document.createElement("div");
-    header.className = "flex flex-wrap items-center justify-between gap-2";
-
-    const leftLabel = document.createElement("label");
-    leftLabel.className = "flex items-start gap-2.5 cursor-pointer min-w-0 flex-1";
-
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = isChecked;
-    cb.className = "mt-1 w-4 h-4 shrink-0 cursor-pointer";
-    cb.addEventListener("change", () => {
-      if (cb.checked) selectedRepertoireIds.add(prog.id);
-      else selectedRepertoireIds.delete(prog.id);
-      card.className = `rounded-2xl border p-3 sm:p-4 space-y-2.5 transition ${cb.checked ? "theme-card" : "theme-card-alt opacity-80"}`;
-      card.style.borderColor = cb.checked ? "var(--accent)" : "";
-      savePrefs();
-      updateRepModalHeaderAndFooter(items.length);
-    });
-
-    const meta = document.createElement("div");
-    meta.className = "min-w-0";
-    const keyBadgeLabel = prog.refKeyObj ? prog.refKeyObj.label : (prog.mode === "minor" ? "Mineur" : "Majeur");
-    meta.innerHTML = `
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="text-sm sm:text-base font-bold">${escapeHtml(prog.title)}</span>
-        <span class="badge-accent px-2 py-0.5 rounded-full text-[11px] font-semibold">${escapeHtml(keyBadgeLabel)} · ${prog.voicings.length} accords</span>
+    card.className = "theme-card-alt rounded-2xl p-3 sm:p-4 space-y-2.5";
+    card.innerHTML = `
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <label class="flex items-start gap-2.5 cursor-pointer flex-1 min-w-[220px]">
+          <input type="checkbox" data-rep-check="${escapeHtml(prog.id)}" ${checked ? "checked" : ""} class="mt-1 shrink-0" />
+          <div class="min-w-0">
+            <div class="font-semibold text-xs sm:text-sm leading-snug">${escapeHtml(prog.title)}</div>
+            <div class="text-[11px] text-muted mt-0.5">
+              <strong>${escapeHtml(prog.composer)}</strong> · ${escapeHtml(prog.work)} · ${escapeHtml(prog.style)} · ${escapeHtml(prog.refKeyObj ? prog.refKeyObj.label : prog.mode)} (${prog.voicings.length} acc.)
+            </div>
+            ${prog.location ? `<div class="text-[11px] text-muted mt-0.5 italic">${escapeHtml(prog.location)}</div>` : ""}
+          </div>
+        </label>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" data-rep-play="${escapeHtml(prog.id)}" class="btn-soft px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer">▶ Écouter</button>
+          <button type="button" data-rep-launch="${escapeHtml(prog.id)}" class="btn-accent px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer">${isMarch ? "Travailler" : "Lancer"}</button>
+        </div>
       </div>
-      <div class="text-xs text-muted truncate">
-        ${escapeHtml(prog.composer || "—")}${prog.work ? ` · ${escapeHtml(prog.work)}` : ""}${prog.style ? ` · ${escapeHtml(prog.style)}` : ""}
+      <div class="staff-container rounded-xl p-1.5 overflow-hidden">
+        <svg data-prog-id="${escapeHtml(prog.id)}" viewBox="0 0 820 260" class="w-full h-auto block"></svg>
       </div>
     `;
-    leftLabel.append(cb, meta);
+    listEl.appendChild(card);
 
-    const actions = document.createElement("div");
-    actions.className = "flex items-center gap-1.5 shrink-0";
+    const svg = card.querySelector("svg");
+    if (repStaffObserver) repStaffObserver.observe(svg);
+    else renderCatalogPreviewIntoSvg(svg, prog);
+  });
 
-    const infoBox = document.createElement("div");
-    infoBox.className = "hidden theme-card-alt rounded-xl px-3 py-2 text-xs leading-relaxed border-l-4 space-y-1";
-    infoBox.style.borderLeftColor = "var(--accent)";
-    if (prog.location || prog.work || prog.composer) {
-      infoBox.innerHTML = buildRepertoireInfoHtml(prog, false);
-      const infoBtn = document.createElement("button");
-      infoBtn.type = "button";
-      infoBtn.title = "Voir d'où est tirée cette progression et ouvrir sur IMSLP";
-      infoBtn.className = "btn-soft w-7 h-7 rounded-xl text-xs font-bold cursor-pointer flex items-center justify-center";
-      infoBtn.textContent = "?";
-      infoBtn.addEventListener("click", () => {
-        const isOpen = !infoBox.classList.contains("hidden");
-        infoBox.classList.toggle("hidden", isOpen);
-        infoBtn.classList.toggle("btn-accent", !isOpen);
-        infoBtn.classList.toggle("btn-soft", isOpen);
-      });
-      actions.appendChild(infoBtn);
-    }
+  listEl.querySelectorAll("[data-rep-check]").forEach(cb => {
+    cb.addEventListener("change", () => {
+      const prog = getAllCatalogProgressions().find(p => p.id === cb.dataset.repCheck);
+      setProgChecked(prog, cb.checked);
+      savePrefs();
+      updateRepertoireCountIndicators();
+      updateRepertoireModalCounters(items.length);
+    });
+  });
 
-    const playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "btn-soft px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer";
-    playBtn.textContent = "▶ Écouter";
-    playBtn.addEventListener("click", async () => {
+  listEl.querySelectorAll("[data-rep-play]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const prog = getAllCatalogProgressions().find(p => p.id === btn.dataset.repPlay);
+      if (!prog) return;
       const ok = await ensureAudioContext();
       if (!ok) return;
       const now = audioCtx.currentTime + 0.05;
-      prog.voicings.forEach((midis, idx) => {
-        playPianoChordVoiced(midis, now + idx * 1.25, 1.15);
+      prog.voicings.forEach((notes, idx) => {
+        playPianoChordVoiced(notes, now + idx * 1.25, 1.15);
       });
     });
+  });
 
-    const practiceBtn = document.createElement("button");
-    practiceBtn.type = "button";
-    practiceBtn.className = "btn-accent px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer";
-    practiceBtn.textContent = "Travailler";
-    practiceBtn.addEventListener("click", async () => {
-      document.getElementById("progSourceSelect").value = "custom";
-      syncProgSourceUI("custom");
+  listEl.querySelectorAll("[data-rep-launch]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const prog = getAllCatalogProgressions().find(p => p.id === btn.dataset.repLaunch);
+      if (!prog) return;
+      const targetSrc = prog.category === "march" ? "marches" : "custom";
+      const srcEl = document.getElementById("progSourceSelect");
+      if (srcEl) srcEl.value = targetSrc;
+      syncProgSourceUI(targetSrc);
       savePrefs();
       closeRepertoireModal();
-      if (currentView !== "progression") switchView("progression");
-      if (isPlayingAudio || isCalibrating) return;
-      clearAllTimers();
-      if (isCapturingLoop) {
-        abortCaptureFlag = true;
-        await new Promise(r => setTimeout(r, 80));
-      }
-      document.getElementById("lastCaptureText").textContent = "Dernière analyse : —";
-      generateProgressionExercise(prog);
-      updateExerciseHeader();
-      renderMainStaff();
-      syncExerciseButtons();
-      await playExerciseAudio(false);
+      closeExerciseDrawer();
+      switchView("progression", prog);
     });
-
-    actions.append(playBtn, practiceBtn);
-    header.append(leftLabel, actions);
-
-    const staffWrap = document.createElement("div");
-    staffWrap.className = "staff-container w-full overflow-hidden rounded-xl p-1.5";
-    const svg = createSvgEl("svg", {
-      viewBox: "0 0 820 270",
-      className: "w-full h-auto block select-none"
-    });
-    svg.setAttribute("class", "w-full h-auto block select-none");
-    svg.dataset.progId = prog.id;
-    staffWrap.appendChild(svg);
-
-    card.append(header, infoBox, staffWrap);
-    listEl.appendChild(card);
-
-    if (repStaffObserver) {
-      repStaffObserver.observe(svg);
-    } else {
-      renderRepertoirePreviewStaff(svg, prog);
-    }
   });
 }
 
 function openRepertoireModal() {
-  const modal = document.getElementById("repertoireModal");
-  if (!modal) return;
-  modal.classList.remove("hidden");
-  renderRepertoireCatalog();
+  populateProgFilters();
+  renderRepertoireModalList();
+  document.getElementById("repertoireModal")?.classList.remove("hidden");
 }
 
 function closeRepertoireModal() {
-  const modal = document.getElementById("repertoireModal");
-  if (!modal) return;
-  modal.classList.add("hidden");
   if (repStaffObserver) {
     repStaffObserver.disconnect();
     repStaffObserver = null;
   }
+  document.getElementById("repertoireModal")?.classList.add("hidden");
 }
 
-/* --- Navigation & orchestration UI --- */
-const VIEW_META = {
-  single_chord:   { title: "1. Accords isolés",          sub: "Reproduisez l'accord entendu avec son renversement exact." },
-  progression:    { title: "2. Progressions d'accords",  sub: "Enchaînez chaque accord dans l'ordre avec la bonne basse." },
-  melody:         { title: "3. Dictées mélodiques",      sub: "Reproduisez la mélodie note par note (ou à 2 voix) au piano." },
-  interval:       { title: "4. Intervalles",             sub: "Identifiez au piano ou chantez l'intervalle demandé." },
-  sight_singing:  { title: "5. Déchiffrage chanté",      sub: "Chantez à vue dans l'une des 7 clés, avec ou sans écoute interne." },
-  faults:         { title: "6. Dépistage de fautes",     sub: "Touchez sur la partition les colonnes où vous entendez une erreur." },
-  chord_arpeggio: { title: "7. Arpèges chantés",         sub: "Chantez successivement chaque note de l'accord affiché (notes ou basse chiffrée)." }
-};
+/* =========================================================================
+   TIROIRS LATÉRAUX (PARAMÈTRES EXERCICE & APPARENCE/AUDIO)
+   ========================================================================= */
+function openDrawerPair(drawerId, backdropId) {
+  const drawer = document.getElementById(drawerId);
+  const backdrop = document.getElementById(backdropId);
+  if (!drawer || !backdrop) return;
+  backdrop.classList.remove("hidden");
+  requestAnimationFrame(() => {
+    backdrop.classList.remove("opacity-0");
+    drawer.classList.remove("translate-x-full");
+  });
+}
 
-function switchView(view, fromProgram = false) {
-  if (!fromProgram && activeProgramSession) {
-    exitProgramSession(false);
+function closeDrawerPair(drawerId, backdropId) {
+  const drawer = document.getElementById(drawerId);
+  const backdrop = document.getElementById(backdropId);
+  if (!drawer || !backdrop) return;
+  drawer.classList.add("translate-x-full");
+  backdrop.classList.add("opacity-0");
+  setTimeout(() => backdrop.classList.add("hidden"), 220);
+}
+
+function showExerciseSettingsPane(mode) {
+  document.querySelectorAll(".ex-settings-pane").forEach(p => p.classList.add("hidden"));
+  const pane = document.getElementById(`settings-${mode}`);
+  if (pane) pane.classList.remove("hidden");
+  const titleEl = document.getElementById("exerciseDrawerTitle");
+  if (titleEl) {
+    const meta = WORKSHOP_META[mode];
+    titleEl.textContent = meta ? `Paramètres — ${meta.short}` : "Paramètres";
   }
+}
+
+function openExerciseDrawer() {
+  drawerProgramStepIndex = null;
+  drawerSavedSnapshot = null;
+  showExerciseSettingsPane(currentView === "home" ? "single_chord" : currentView);
+  const applyBtn = document.getElementById("applyExerciseSettingsBtn");
+  if (applyBtn) applyBtn.textContent = "Appliquer et lancer un nouvel exercice";
+  openDrawerPair("exerciseDrawer", "exerciseDrawerBackdrop");
+}
+
+function openExerciseDrawerForProgramStep(stepIndex) {
+  const step = editingProgramSteps[stepIndex];
+  if (!step) return;
+  drawerProgramStepIndex = stepIndex;
+  drawerSavedSnapshot = captureExerciseSettingsSnapshot(step.mode);
+  applyExerciseSettingsSnapshot(step.settings);
+  showExerciseSettingsPane(step.mode);
+  const applyBtn = document.getElementById("applyExerciseSettingsBtn");
+  if (applyBtn) applyBtn.textContent = `Enregistrer dans l'étape #${stepIndex + 1}`;
+  openDrawerPair("exerciseDrawer", "exerciseDrawerBackdrop");
+}
+
+function closeExerciseDrawer(restoreIfProgramStep = true) {
+  if (restoreIfProgramStep && drawerProgramStepIndex !== null && drawerSavedSnapshot) {
+    applyExerciseSettingsSnapshot(drawerSavedSnapshot);
+  }
+  drawerProgramStepIndex = null;
+  drawerSavedSnapshot = null;
+  closeDrawerPair("exerciseDrawer", "exerciseDrawerBackdrop");
+}
+
+function openGlobalDrawer() {
+  updateAudioSlidersUI();
+  openDrawerPair("globalDrawer", "globalDrawerBackdrop");
+}
+
+function closeGlobalDrawer() {
+  closeDrawerPair("globalDrawer", "globalDrawerBackdrop");
+}
+
+function syncMelodyVoiceModeUI() {
+  const mode = document.getElementById("melodyVoiceModeSelect")?.value || "1";
+  document.getElementById("melody1VOptions")?.classList.toggle("hidden", mode === "2");
+  document.getElementById("melody2VOptions")?.classList.toggle("hidden", mode !== "2");
+}
+
+function syncSightRhythmUI() {
+  const mode = document.getElementById("sightRhythmModeSelect")?.value || "free";
+  document.getElementById("sightRhythmDrawerOptions")?.classList.toggle("hidden", mode !== "imposed");
+}
+
+/* =========================================================================
+   NAVIGATION, CYCLE D'EXERCICE, FAUTES & PANNEAU INFO (?)
+   ========================================================================= */
+function updateProgInfoButtonAndPanel() {
+  const btn = document.getElementById("btnProgInfo");
+  const panel = document.getElementById("progInfoPanel");
+  if (!btn || !panel) return;
+  panel.classList.add("hidden");
+  const hasInfo = currentView === "progression" && Boolean(currentRepertoireProg);
+  btn.classList.toggle("hidden", !hasInfo);
+}
+
+function toggleProgInfoPanel() {
+  const panel = document.getElementById("progInfoPanel");
+  const content = document.getElementById("progInfoContent");
+  if (!panel || !content || !currentRepertoireProg) return;
+
+  if (!panel.classList.contains("hidden")) {
+    panel.classList.add("hidden");
+    return;
+  }
+
+  const p = currentRepertoireProg;
+  const isMarch = p.category === "march";
+  const imslpQuery = encodeURIComponent(`${p.composer} ${p.work}`);
+  const imslpLink = !isMarch
+    ? ` · <a href="https://imslp.org/wiki/Special:Search?search=${imslpQuery}" target="_blank" rel="noopener noreferrer" class="underline font-semibold" style="color: var(--accent);">Partition sur IMSLP ↗</a>`
+    : "";
+
+  content.innerHTML = `
+    <div class="font-semibold">${escapeHtml(p.title)}</div>
+    <div class="text-muted text-[11px] sm:text-xs">
+      <strong>${escapeHtml(p.composer)}</strong> — ${escapeHtml(p.work)} (${escapeHtml(p.style)} · ton original : ${escapeHtml(p.refKeyObj ? p.refKeyObj.label : p.mode)})${imslpLink}
+    </div>
+    ${p.location ? `<div class="text-[11px] sm:text-xs pt-0.5">${escapeHtml(p.location)}</div>` : ""}
+  `;
+  panel.classList.remove("hidden");
+}
+
+function updateExerciseHeader() {
+  const keyPill = document.getElementById("exKeyPill");
+  const scoreBadge = document.getElementById("exScoreBadge");
+  const isHome = currentView === "home";
+
+  if (keyPill) {
+    keyPill.classList.toggle("hidden", isHome);
+    if (!isHome && activeKeyObj) keyPill.textContent = activeKeyObj.label;
+  }
+  if (scoreBadge) {
+    scoreBadge.classList.toggle("hidden", isHome);
+    if (!isHome && scores[currentView]) {
+      scoreBadge.textContent = `${scores[currentView].ok} / ${scores[currentView].total}`;
+    }
+  }
+
+  if (!isHome && scores[currentView]) {
+    if (currentUser) savePrefs();
+    handleProgramProgressTick(currentView);
+  }
+}
+
+function syncExerciseButtons() {
+  const isFaults = currentView === "faults";
+  const isRhythmicSight = currentView === "sight_singing" && sightTask && sightTask.rhythmMode === "imposed";
+  const isVocalMode =
+    currentView === "sight_singing" ||
+    currentView === "chord_arpeggio" ||
+    (currentView === "interval" && intervalSubmode === "voice");
+
+  const vocalBox = document.getElementById("vocalLiveBox");
+  const beatBar = document.getElementById("sightBeatBar");
+  if (vocalBox) vocalBox.classList.toggle("hidden", !isVocalMode);
+  if (beatBar) beatBar.classList.toggle("hidden", !isRhythmicSight);
+
+  const btnReplay = document.getElementById("btnReplayEx");
+  const btnNew = document.getElementById("btnNewEx");
+  const btnCapture = document.getElementById("btnCaptureEx");
+  const btnSkip = document.getElementById("btnSkipEx");
+  const btnValFaults = document.getElementById("btnValidateFaults");
+  const btnPlayCorr = document.getElementById("btnPlayCorrectFaults");
+  const btnPlayFaulty = document.getElementById("btnPlayFaultyAgain");
+
+  if (btnCapture) btnCapture.classList.toggle("hidden", isFaults);
+  if (btnSkip) btnSkip.classList.toggle("hidden", isFaults);
+  if (btnValFaults) btnValFaults.classList.toggle("hidden", !isFaults || (faultTask && faultTask.validated));
+  if (btnPlayCorr) btnPlayCorr.classList.toggle("hidden", !isFaults || !(faultTask && faultTask.validated));
+  if (btnPlayFaulty) btnPlayFaulty.classList.toggle("hidden", !isFaults || !(faultTask && faultTask.validated));
+
+  const busy = isPlayingAudio || isCalibrating;
+  if (btnReplay) {
+    btnReplay.disabled = busy;
+    btnReplay.textContent = isRhythmicSight ? "♪ Note de départ" : "↻ Réécouter";
+  }
+  if (btnNew) btnNew.disabled = busy;
+  if (btnCapture) {
+    btnCapture.disabled = busy || isCapturingLoop || !isMicReady || (!hasPendingWork() && !isRhythmicSight);
+    btnCapture.textContent = isRhythmicSight
+      ? (sightTask && sightTask.status === "ok" ? "↻ Relancer le décompte" : "▶ Lancer le décompte")
+      : (isCapturingLoop ? "🎤 Écoute..." : "🎤 Écouter");
+  }
+  if (btnSkip) btnSkip.disabled = busy || !hasPendingWork();
+  if (btnValFaults) btnValFaults.disabled = busy || !faultTask || faultTask.validated;
+  if (btnPlayCorr) btnPlayCorr.disabled = busy;
+  if (btnPlayFaulty) btnPlayFaulty.disabled = busy;
+}
+
+function switchView(viewId, forcedProg = null) {
   clearAllTimers();
-  if (isCapturingLoop) abortCaptureFlag = true;
-  currentView = view;
+  abortCaptureFlag = true;
+  playbackSessionToken += 1;
+  isPlayingAudio = false;
+  isPlaybackLocked = false;
+  isCapturingLoop = false;
 
-  const isEx = Boolean(VIEW_META[view]);
-  const inProgram = Boolean(activeProgramSession && isEx);
+  currentView = WORKSHOP_META[viewId] ? viewId : "home";
+  const isHome = currentView === "home";
 
-  document.body.classList.toggle("exercise-mode", isEx);
-  document.getElementById("view-home").classList.toggle("hidden", isEx);
-  document.getElementById("view-exercise").classList.toggle("hidden", !isEx);
+  document.body.classList.toggle("exercise-mode", !isHome);
+  document.getElementById("view-home")?.classList.toggle("hidden", !isHome);
+  document.getElementById("view-exercise")?.classList.toggle("hidden", isHome);
 
-  const mainEl = document.getElementById("mainContainer");
-  if (mainEl) {
-    mainEl.className = isEx
-      ? "flex-1 w-full max-w-7xl mx-auto px-2 sm:px-3 py-1.5 sm:py-2 flex flex-col min-h-0"
-      : "flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col";
+  document.getElementById("navBrandText")?.classList.toggle("hidden", !isHome);
+  const quickNav = document.getElementById("quickNavSelect");
+  if (quickNav) {
+    quickNav.classList.toggle("hidden", isHome);
+    quickNav.value = currentView;
   }
-
-  const brandText = document.getElementById("navBrandText");
-  if (brandText) brandText.classList.toggle("sm:inline", !isEx);
-  document.getElementById("quickNavSelect").classList.toggle("hidden", !isEx || inProgram);
-  document.getElementById("openExerciseDrawerBtn").classList.toggle("hidden", !isEx || inProgram);
-  document.getElementById("exKeyPill").classList.toggle("hidden", !isEx);
-  document.getElementById("exScoreBadge").classList.toggle("hidden", !isEx);
-  updateProgramSessionPill();
-
+  document.getElementById("openExerciseDrawerBtn")?.classList.toggle("hidden", isHome);
   const listenPill = document.getElementById("listenStatePill");
   if (listenPill) {
-    listenPill.classList.toggle("hidden", !isEx);
-    listenPill.classList.toggle("flex", isEx);
+    listenPill.classList.toggle("hidden", isHome);
+    listenPill.classList.toggle("flex", !isHome);
   }
 
-  document.getElementById("quickNavSelect").value = view;
-
-  if (!isEx) {
+  if (isHome) {
     releaseScreenWakeLock();
-    renderHomePrograms();
-  } else {
-    acquireScreenWakeLock();
-    document.getElementById("exerciseDrawerTitle").textContent = `Paramètres — ${VIEW_META[view].title}`;
-    document.querySelectorAll(".ex-settings-pane").forEach(p => p.classList.toggle("hidden", p.id !== `settings-${view}`));
-
-    const progInfoPanel = document.getElementById("progInfoPanel");
-    if (progInfoPanel) progInfoPanel.classList.add("hidden");
-
-    const showVocal = view === "sight_singing" || view === "chord_arpeggio" || (view === "interval" && intervalSubmode === "voice");
-    document.getElementById("vocalLiveBox").classList.toggle("hidden", !showVocal);
-    const showBeatBar = view === "sight_singing" && document.getElementById("sightRhythmModeSelect").value === "imposed";
-    document.getElementById("sightBeatBar").classList.toggle("hidden", !showBeatBar);
-
-    const isFaults = view === "faults";
-    document.getElementById("btnCaptureEx").classList.toggle("hidden", isFaults);
-    document.getElementById("btnSkipEx").classList.toggle("hidden", isFaults);
-    document.getElementById("btnValidateFaults").classList.toggle("hidden", !isFaults);
-    document.getElementById("btnPlayCorrectFaults").classList.toggle("hidden", !isFaults);
-    document.getElementById("btnPlayFaultyAgain").classList.toggle("hidden", !isFaults);
-    document.getElementById("faultExplanations").classList.add("hidden");
-
-    if (!isFaults) {
-      requestMicIfNeeded(true);
-    }
-
-    prepareExerciseForCurrentView();
     updateExerciseHeader();
-    renderMainStaff();
-    syncExerciseButtons();
-    setFeedback("Cliquez sur <strong>Nouveau</strong> pour lancer l'écoute.", "info");
+    renderHomePrograms();
+    return;
   }
+
+  acquireScreenWakeLock();
+  if (WORKSHOP_META[currentView].usesMic && !isMicReady && !isMicActivating) {
+    activateMicrophone(true);
+  }
+
+  startNewExercise(forcedProg);
 }
 
-function prepareExerciseForCurrentView() {
+function startNewExercise(forcedProg = null) {
+  clearAllTimers();
+  abortCaptureFlag = true;
+  playbackSessionToken += 1;
+  isPlayingAudio = false;
+  isPlaybackLocked = false;
+  isCapturingLoop = false;
+
+  const faultExp = document.getElementById("faultExplanations");
+  if (faultExp) {
+    faultExp.innerHTML = "";
+    faultExp.classList.add("hidden");
+  }
+
   if (currentView === "single_chord") generateSingleChordExercise();
-  else if (currentView === "progression") generateProgressionExercise();
+  else if (currentView === "progression") generateProgressionExercise(forcedProg);
   else if (currentView === "melody") generateMelodyExercise();
   else if (currentView === "interval") generateIntervalExercise();
   else if (currentView === "sight_singing") generateSightSingingExercise();
   else if (currentView === "faults") generateFaultExercise();
   else if (currentView === "chord_arpeggio") generateChordArpeggioExercise();
-}
 
-async function startNewExercise() {
-  if (activeProgramSession && activeProgramSession.awaitingTransition) return;
-  if (isPlayingAudio || isCalibrating) return;
-  clearAllTimers();
-  if (isCapturingLoop) {
-    abortCaptureFlag = true;
-    await new Promise(r => setTimeout(r, 80));
-  }
-  document.getElementById("faultExplanations").classList.add("hidden");
-  const progInfoPanel = document.getElementById("progInfoPanel");
-  if (progInfoPanel) progInfoPanel.classList.add("hidden");
-  document.getElementById("lastCaptureText").textContent = "Dernière analyse : —";
-  prepareExerciseForCurrentView();
+  updateProgInfoButtonAndPanel();
   updateExerciseHeader();
   renderMainStaff();
   syncExerciseButtons();
-  await playExerciseAudio(false);
+
+  playExerciseAudio(false, false);
 }
 
-function skipOrRevealExercise() {
-  if (!hasPendingWork() || isPlayingAudio) return;
+function skipCurrentExercise() {
   clearAllTimers();
-  if (isCapturingLoop) abortCaptureFlag = true;
+  abortCaptureFlag = true;
+  isCapturingLoop = false;
+  setListenState("idle", "Prêt");
 
-  if (currentView === "single_chord" && singleChordTask) {
+  if (currentView === "single_chord" && singleChordTask && singleChordTask.status === "pending") {
     singleChordTask.status = "err";
     singleChordTask.validatedNotes = [...singleChordTask.notes];
     scores.single_chord.total += 1;
-    setFeedback(`Révélé : <strong>${escapeHtml(singleChordTask.chordName)}</strong> (${escapeHtml(singleChordTask.inversionName)}).`, "warn");
+    setFeedback(`Solution : <strong>${escapeHtml(singleChordTask.chordName)}</strong> (${escapeHtml(singleChordTask.inversionName)}).`, "info");
   } else if (currentView === "progression" && progStep < progTasks.length) {
     const ch = progTasks[progStep];
     ch.status = "err";
     ch.validatedNotes = [...ch.notes];
+    ch.lastAttempt = null;
     progStep += 1;
-    if (progStep >= progTasks.length) scores.progression.total += 1;
-    setFeedback(`Accord révélé : <strong>${escapeHtml(ch.chordName)}</strong> (${escapeHtml(ch.inversionName)}).`, "warn");
-  } else if (currentView === "melody" && melodyTask) {
-    melodyTask.status = "err";
+    if (progStep >= progTasks.length) {
+      scores.progression.total += 1;
+      setFeedback(`Progression révélée (${escapeHtml(progMetaLabel)}).`, "info");
+    } else {
+      setFeedback(`Accord #${progStep} révélé : <strong>${escapeHtml(ch.chordName)}</strong> (${escapeHtml(ch.inversionName)}). Passez à l'accord #${progStep + 1}.`, "info");
+    }
+  } else if (currentView === "melody" && melodyTask && melodyTask.status === "pending") {
     melodyTask.validatedMask = melodyTask.validatedMask.map(() => true);
+    melodyTask.status = "err";
     scores.melody.total += 1;
-    setFeedback("Dictée mélodique révélée sur la portée.", "warn");
-  } else if (currentView === "interval" && intervalTask) {
+    setFeedback("Dictée révélée sur la partition.", "info");
+  } else if (currentView === "interval" && intervalTask && intervalTask.status === "pending") {
     intervalTask.status = "err";
     scores.interval.total += 1;
-    setFeedback(`Intervalle révélé : <strong>${escapeHtml(intervalTask.intervalObj.name)}</strong> (${escapeHtml(intervalTask.note1Name)} – ${escapeHtml(intervalTask.note2Name)}).`, "warn");
-  } else if (currentView === "sight_singing" && sightTask) {
+    setFeedback(`Solution : <strong>${escapeHtml(intervalTask.intervalObj.name)} (${escapeHtml(intervalTask.intervalObj.short)})</strong> : ${escapeHtml(intervalTask.note1Name)} → ${escapeHtml(intervalTask.note2Name)}.`, "info");
+  } else if (currentView === "sight_singing" && sightTask && sightTask.status === "pending") {
     sightTask.status = "err";
-    sightTask.validatedMask = sightTask.notes.map(() => true);
+    sightTask.validatedMask = sightTask.validatedMask.map(() => true);
     scores.sight_singing.total += 1;
-    setFeedback("Déchiffrage passé.", "warn");
-  } else if (currentView === "chord_arpeggio" && arpTask) {
+    setFeedback("Déchiffrage passé. Cliquez sur <strong>Nouveau</strong> pour un autre extrait.", "info");
+  } else if (currentView === "chord_arpeggio" && arpTask && arpTask.status === "pending") {
     arpTask.status = "err";
     scores.chord_arpeggio.total += 1;
-    setFeedback(`Accord révélé : <strong>${escapeHtml(arpTask.chordName)}</strong> (${escapeHtml(arpTask.inversionName)}) — ${arpTask.singOrder.map(m => midiToName(m)).join(" → ")}.`, "warn");
+    setFeedback(`Solution : <strong>${escapeHtml(arpTask.chordName)}</strong> (${escapeHtml(arpTask.inversionName)}) : ${arpTask.singOrder.map(m => midiToName(m)).join(" → ")}.`, "info");
   }
-  updateExerciseHeader();
+
   renderMainStaff();
+  updateExerciseHeader();
   syncExerciseButtons();
 }
 
-function validateFaultsSelection() {
+function validateFaults() {
   if (!faultTask || faultTask.validated) return;
   faultTask.validated = true;
-  let exact = faultTask.userSelected.size === faultTask.faultIndices.size;
-  if (exact) {
-    for (const i of faultTask.faultIndices) if (!faultTask.userSelected.has(i)) exact = false;
-  }
-  scores.faults.total += 1;
-  if (exact) scores.faults.ok += 1;
 
-  const expBox = document.getElementById("faultExplanations");
-  expBox.innerHTML = faultTask.faultDetails.map(d => `<div>• ${escapeHtml(d.text)}</div>`).join("");
-  expBox.classList.remove("hidden");
+  let hits = 0;
+  let falsePos = 0;
+  faultTask.userSelected.forEach(idx => {
+    if (faultTask.faultIndices.has(idx)) hits += 1;
+    else falsePos += 1;
+  });
+  const totalFaults = faultTask.faultIndices.size;
+  const perfect = hits === totalFaults && falsePos === 0;
+
+  scores.faults.total += 1;
+  if (perfect) scores.faults.ok += 1;
 
   setFeedback(
-    exact
-      ? "Parfait ! Toutes les fautes ont été repérées sans erreur."
-      : `Dépistage terminé : ${faultTask.faultDetails.length} faute(s) au total (vert : trouvées, rouge : manquées ou fausses alertes).`,
-    exact ? "ok" : "warn"
+    perfect
+      ? `Bravo ! Toutes les fautes (${totalFaults}/${totalFaults}) ont été repérées sans erreur.`
+      : `Résultat : <strong>${hits}/${totalFaults}</strong> faute(s) trouvée(s)${falsePos ? `, ${falsePos} fausse(s) alerte(s)` : ""}.`,
+    perfect ? "ok" : "warn"
   );
-  updateExerciseHeader();
+
+  const exp = document.getElementById("faultExplanations");
+  if (exp) {
+    exp.innerHTML = faultTask.faultDetails
+      .map(d => `<div class="text-muted">• ${escapeHtml(d.text)}</div>`)
+      .join("");
+    exp.classList.remove("hidden");
+  }
+
   renderMainStaff();
+  updateExerciseHeader();
   syncExerciseButtons();
 }
 
-function updateExerciseHeader() {
-  const keyEl = document.getElementById("exKeyPill");
-  if (keyEl) keyEl.textContent = activeKeyObj.label;
-
-  const sc = scores[currentView];
-  const scoreEl = document.getElementById("exScoreBadge");
-  if (sc && scoreEl) scoreEl.textContent = `${sc.ok} / ${sc.total}`;
-  saveUserScores(false);
-
-  const infoBtn = document.getElementById("btnProgInfo");
-  if (infoBtn) {
-    const hasInfo = currentView === "progression" && Boolean(currentRepertoireProg);
-    infoBtn.classList.toggle("hidden", !hasInfo);
-  }
-
-  handleProgramProgressCheck();
-}
-
-function toggleProgInfoPanel(forceState) {
-  const panel = document.getElementById("progInfoPanel");
-  const content = document.getElementById("progInfoContent");
-  if (!panel || !content) return;
-  if (!currentRepertoireProg) {
-    panel.classList.add("hidden");
-    return;
-  }
-  const willOpen = typeof forceState === "boolean" ? forceState : panel.classList.contains("hidden");
-  if (willOpen) {
-    content.innerHTML = buildRepertoireInfoHtml(currentRepertoireProg, true);
-  }
-  panel.classList.toggle("hidden", !willOpen);
-}
-
-function syncExerciseButtons() {
-  const busy = isPlayingAudio || isCapturingLoop || isCalibrating;
-  const pending = hasPendingWork();
-  const isRhythmicSight = currentView === "sight_singing" && sightTask && sightTask.rhythmMode === "imposed";
-
-  const btnReplay = document.getElementById("btnReplayEx");
-  const btnCapture = document.getElementById("btnCaptureEx");
-
-  if (isRhythmicSight) {
-    btnReplay.textContent = "↻ Départ";
-    btnCapture.textContent = sightTask.status === "ok" ? "▶ Relancer" : "▶ Décompte";
-    btnCapture.classList.remove("btn-soft");
-    btnCapture.classList.add("btn-accent");
-  } else {
-    btnReplay.textContent = "↻ Réécouter";
-    btnCapture.textContent = "🎤 Écouter";
-    btnCapture.classList.remove("btn-accent");
-    btnCapture.classList.add("btn-soft");
-  }
-
-  document.getElementById("btnNewEx").disabled = isPlayingAudio || isCalibrating;
-  btnReplay.disabled = isPlayingAudio || isCalibrating;
-  btnCapture.disabled = busy || !isMicReady || (!pending && !isRhythmicSight);
-  document.getElementById("btnSkipEx").disabled = isPlayingAudio || isCalibrating || !pending;
-  document.getElementById("btnValidateFaults").disabled = !faultTask || faultTask.validated || isPlayingAudio;
-  document.getElementById("btnPlayCorrectFaults").disabled = !faultTask || isPlayingAudio;
-  document.getElementById("btnPlayFaultyAgain").disabled = !faultTask || isPlayingAudio;
-}
-
-function openDrawer(drawerId, backdropId) {
-  const d = document.getElementById(drawerId);
-  const b = document.getElementById(backdropId);
-  b.classList.remove("hidden");
-  requestAnimationFrame(() => {
-    b.classList.remove("opacity-0");
-    d.classList.remove("translate-x-full");
-  });
-}
-
-function closeDrawer(drawerId, backdropId) {
-  const d = document.getElementById(drawerId);
-  const b = document.getElementById(backdropId);
-  b.classList.add("opacity-0");
-  d.classList.add("translate-x-full");
-  setTimeout(() => b.classList.add("hidden"), 220);
-  if (drawerId === "exerciseDrawer" && editingProgramStepIndex !== null) {
-    finishStepSettingsDrawer(false);
-  }
-}
-
-function updateAudioSlidersUI() {
-  const vol = Number(document.getElementById("volRange").value) || 1.35;
-  const rev = Number(document.getElementById("revRange").value);
-  const revVal = Number.isFinite(rev) ? rev : 0.15;
-  const pre = Number(document.getElementById("preampRange").value) || 8;
-  const thr = Number(document.getElementById("threshRange").value) || 0.03;
-  const tol = Number(document.getElementById("vocalTolRange").value) || 70;
-
-  document.getElementById("volLabel").textContent = `${Math.round(vol * 100)} %`;
-  document.getElementById("revLabel").textContent = `${Math.round(revVal * 100)} %`;
-  document.getElementById("a4Label").textContent = String(getA4Freq());
-  document.getElementById("preampLabel").textContent = `×${pre}`;
-  const thrPct = rmsToPct(thr);
-  document.getElementById("threshLabel").textContent = `${thrPct} %`;
-  document.getElementById("drawerThreshText").textContent = `Seuil : ${thrPct} %`;
-  document.getElementById("drawerThreshMarker").style.left = `${Math.min(98, Math.max(1, thrPct))}%`;
-  document.getElementById("vocalTolLabel").textContent = `±${tol} cents`;
-  document.getElementById("vocalToleranceLabel").textContent = `Voix (±${tol} c)`;
-
-  if (masterGainNode && audioCtx) masterGainNode.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.02);
-  if (pianoReverbWet && audioCtx) pianoReverbWet.gain.setTargetAtTime(revVal, audioCtx.currentTime, 0.02);
-  if (preampGainNode && audioCtx) preampGainNode.gain.setTargetAtTime(pre, audioCtx.currentTime, 0.02);
-}
-
-function buildCheckboxGrids() {
-  // Remplit les bornes de tessiture du déchiffrage chanté (MIDI 36 à 84, cohérent avec midiToName)
-  ["sightMinNoteSelect", "sightMaxNoteSelect"].forEach(id => {
-    const sel = document.getElementById(id);
-    if (!sel) return;
-    sel.innerHTML = `<option value="auto" selected>Auto (clé)</option>`;
-    for (let m = 36; m <= 84; m++) {
-      const opt = document.createElement("option");
-      opt.value = String(m);
-      opt.textContent = midiToName(m);
-      sel.appendChild(opt);
-    }
-  });
-
-  [
-    { id: "singleQualityGrid", cls: "single-qual-cb" },
-    { id: "progQualityGrid", cls: "prog-qual-cb" },
-    { id: "arpQualityGrid", cls: "arp-qual-cb" }
-  ].forEach(({ id, cls }) => {
-    const c = document.getElementById(id);
-    c.innerHTML = "";
-    CHORD_QUALITIES.forEach(q => {
-      const lbl = document.createElement("label");
-      lbl.className = "theme-card-alt rounded-xl px-2.5 py-2 text-xs font-medium flex items-center gap-2 cursor-pointer";
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.value = q.id; cb.checked = q.defaultChecked; cb.className = cls;
-      cb.addEventListener("change", () => { if (!document.querySelectorAll(`.${cls}:checked`).length) cb.checked = true; });
-      const sp = document.createElement("span");
-      sp.textContent = q.name;
-      lbl.append(cb, sp);
-      c.appendChild(lbl);
-    });
-  });
-
-  const ivGrid = document.getElementById("intervalGrid");
-  if (ivGrid) {
-    ivGrid.innerHTML = "";
-    INTERVAL_CATALOG.forEach(iv => {
-      const lbl = document.createElement("label");
-      lbl.title = iv.name;
-      lbl.className = "theme-card-alt rounded-lg px-2 py-1.5 text-xs font-medium flex items-center gap-1.5 cursor-pointer";
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.value = iv.id; cb.checked = iv.defaultChecked; cb.className = "interval-cb";
-      cb.addEventListener("change", () => { if (!document.querySelectorAll(".interval-cb:checked").length) cb.checked = true; });
-      const sp = document.createElement("span");
-      sp.textContent = iv.short;
-      lbl.append(cb, sp);
-      ivGrid.appendChild(lbl);
-    });
-  }
-
-  [
-    { id: "melodyStepGrid", cls: "mel-step-cb" },
-    { id: "sightStepGrid", cls: "sight-step-cb" }
-  ].forEach(({ id, cls }) => {
-    const c = document.getElementById(id);
-    if (!c) return;
-    c.innerHTML = "";
-    MELODIC_STEPS.forEach(st => {
-      const lbl = document.createElement("label");
-      lbl.className = "theme-card-alt rounded-lg px-2 py-1.5 text-[11px] font-medium flex items-center gap-1 cursor-pointer";
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.value = String(st.semi); cb.checked = st.def; cb.className = cls;
-      cb.addEventListener("change", () => { if (!document.querySelectorAll(`.${cls}:checked`).length) cb.checked = true; });
-      const sp = document.createElement("span");
-      sp.textContent = st.label;
-      lbl.append(cb, sp);
-      c.appendChild(lbl);
-    });
-  });
-
-  const cellGrid = document.getElementById("sightRhythmCellGrid");
-  if (cellGrid) {
-    cellGrid.innerHTML = "";
-    RHYTHM_CELLS.forEach(cell => {
-      const lbl = document.createElement("label");
-      lbl.dataset.meterType = cell.meterType;
-      lbl.className = "rhythm-cell-item theme-card-alt rounded-lg px-2 py-1.5 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.value = cell.id;
-      cb.checked = cell.defaultChecked;
-      cb.dataset.meterType = cell.meterType;
-      cb.className = "rhythm-cell-cb";
-      cb.addEventListener("change", () => {
-        const sameTypeChecked = document.querySelectorAll(`.rhythm-cell-cb[data-meter-type="${cell.meterType}"]:checked`);
-        if (!sameTypeChecked.length) cb.checked = true;
-        savePrefs();
-      });
-      const sp = document.createElement("span");
-      sp.textContent = cell.label;
-      lbl.append(cb, sp);
-      cellGrid.appendChild(lbl);
-    });
-    syncRhythmCellGridVisibility();
-  }
-}
-
-function syncRhythmCellGridVisibility() {
-  const meterId = document.getElementById("sightMeterSelect").value || "4/4";
-  const meter = SIGHT_METERS[meterId] || SIGHT_METERS["4/4"];
-  const heading = document.getElementById("sightRhythmCellsHeading");
-  if (heading) {
-    heading.textContent = meter.type === "compound"
-      ? "Cellules rythmiques (ternaire)"
-      : "Cellules rythmiques (binaire)";
-  }
-  document.querySelectorAll(".rhythm-cell-item").forEach(el => {
-    el.classList.toggle("hidden", el.dataset.meterType !== meter.type);
-  });
-}
-
-function syncSightRhythmUI(mode) {
-  const isImposed = mode === "imposed";
-  document.getElementById("sightRhythmDrawerOptions").classList.toggle("hidden", !isImposed);
-  if (currentView === "sight_singing") {
-    document.getElementById("sightBeatBar").classList.toggle("hidden", !isImposed);
-  }
-}
-
-function wireEvents() {
-  document.getElementById("navHomeBtn").addEventListener("click", () => switchView("home"));
-  document.getElementById("quickNavSelect").addEventListener("change", e => switchView(e.target.value));
-  document.querySelectorAll("[data-goto]").forEach(btn => btn.addEventListener("click", () => switchView(btn.dataset.goto)));
-
-  document.getElementById("navMicBtn").addEventListener("click", () => requestMicIfNeeded(false));
-  document.getElementById("calibrateSilenceBtn").addEventListener("click", calibrateSilence);
-
-  document.getElementById("openExerciseDrawerBtn").addEventListener("click", () => openDrawer("exerciseDrawer", "exerciseDrawerBackdrop"));
-  document.getElementById("closeExerciseDrawerBtn").addEventListener("click", () => closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop"));
-  document.getElementById("exerciseDrawerBackdrop").addEventListener("click", () => closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop"));
-
-  document.getElementById("openGlobalDrawerBtn").addEventListener("click", () => openDrawer("globalDrawer", "globalDrawerBackdrop"));
-
-  /* --- Événements Programmes d'entraînement --- */
-  document.getElementById("homeNewProgramBtn").addEventListener("click", () => openProgramEditor(null));
-  document.getElementById("homeProgramsLoginBtn").addEventListener("click", openAuthModal);
-  document.getElementById("closeProgramEditorBtn").addEventListener("click", closeProgramEditor);
-  document.getElementById("cancelProgramEditorBtn").addEventListener("click", closeProgramEditor);
-  document.getElementById("programEditorModal").addEventListener("click", e => {
-    if (e.target.id === "programEditorModal") closeProgramEditor();
-  });
-  document.getElementById("addProgramStepBtn").addEventListener("click", () => {
-    if (!editingProgramDraft) return;
-    editingProgramDraft.steps.push({
-      id: `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-      exerciseType: "single_chord",
-      count: 3,
-      settings: captureExerciseSettings("single_chord")
-    });
-    renderProgramEditorSteps();
-  });
-  document.getElementById("saveProgramBtn").addEventListener("click", saveProgramFromEditor);
-
-  const exitProgramBtn = document.getElementById("exitProgramSessionBtn");
-  if (exitProgramBtn) {
-    exitProgramBtn.addEventListener("click", () => {
-      if (exitProgramBtn.dataset.confirming !== "1") {
-        exitProgramBtn.dataset.confirming = "1";
-        exitProgramBtn.textContent = "Quitter ?";
-        exitProgramBtn.classList.remove("btn-soft");
-        exitProgramBtn.classList.add("bg-rose-600", "text-white");
-        if (exitProgramConfirmTimer) clearTimeout(exitProgramConfirmTimer);
-        exitProgramConfirmTimer = setTimeout(() => {
-          resetExitProgramBtnState();
-        }, 4000);
-        return;
-      }
-      exitProgramSession(true);
-    });
-  }
-  document.getElementById("progTransQuitBtn").addEventListener("click", () => exitProgramSession(true));
-  document.getElementById("progTransContinueBtn").addEventListener("click", () => {
-    document.getElementById("programTransitionModal").classList.add("hidden");
-    if (activeProgramSession) enterProgramStep(activeProgramSession.stepIndex + 1);
-  });
-  document.getElementById("progSumHomeBtn").addEventListener("click", () => exitProgramSession(true));
-  document.getElementById("progSumRestartBtn").addEventListener("click", () => {
-    if (!activeProgramSession) return;
-    const progId = activeProgramSession.program.id;
-    startProgramSession(progId);
-  });
-
-  /* --- Événements Comptes utilisateurs --- */
-  const navAccountBtn = document.getElementById("navAccountBtn");
-  if (navAccountBtn) navAccountBtn.addEventListener("click", openAuthModal);
-  const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
-  if (closeAuthModalBtn) closeAuthModalBtn.addEventListener("click", closeAuthModal);
-  const authModal = document.getElementById("authModal");
-  if (authModal) {
-    authModal.addEventListener("click", e => {
-      if (e.target.id === "authModal") closeAuthModal();
-    });
-  }
-  const authTabLogin = document.getElementById("authTabLogin");
-  if (authTabLogin) authTabLogin.addEventListener("click", () => setAuthModalMode("login"));
-  const authTabRegister = document.getElementById("authTabRegister");
-  if (authTabRegister) authTabRegister.addEventListener("click", () => setAuthModalMode("register"));
-  const authForm = document.getElementById("authForm");
-  if (authForm) authForm.addEventListener("submit", handleAuthFormSubmit);
-  const authLogoutBtn = document.getElementById("authLogoutBtn");
-  if (authLogoutBtn) authLogoutBtn.addEventListener("click", logoutCurrentUser);
-  const authResetScoresBtn = document.getElementById("authResetScoresBtn");
-  if (authResetScoresBtn) {
-    authResetScoresBtn.addEventListener("click", () => {
-      if (!resetScoresConfirmTimer) {
-        authResetScoresBtn.textContent = "Confirmer la réinitialisation ?";
-        resetScoresConfirmTimer = setTimeout(() => {
-          resetScoresConfirmTimer = null;
-          authResetScoresBtn.textContent = "Réinitialiser mes scores";
-        }, 4000);
-        return;
-      }
-      clearTimeout(resetScoresConfirmTimer);
-      resetScoresConfirmTimer = null;
-      authResetScoresBtn.textContent = "Réinitialiser mes scores";
-      Object.keys(scores).forEach(k => { scores[k] = { ok: 0, total: 0 }; });
-      saveUserScores(true);
-      updateExerciseHeader();
-      renderAuthProfileScores();
-      if (typeof showToast === "function") showToast("Scores réinitialisés.", "info");
-    });
-  }
-  const authDeleteAccountBtn = document.getElementById("authDeleteAccountBtn");
-  if (authDeleteAccountBtn) {
-    authDeleteAccountBtn.addEventListener("click", () => {
-      if (!deleteAccountConfirmTimer) {
-        authDeleteAccountBtn.textContent = "Confirmer la suppression définitive ?";
-        authDeleteAccountBtn.className = "px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-rose-600 text-white cursor-pointer";
-        deleteAccountConfirmTimer = setTimeout(() => {
-          resetDeleteAccountBtnState();
-        }, 4500);
-        return;
-      }
-      clearTimeout(deleteAccountConfirmTimer);
-      deleteAccountConfirmTimer = null;
-      deleteCurrentUserAccount();
-    });
-  }
-
-  const homeOpenCatalogBtn = document.getElementById("homeOpenCatalogBtn");
-  if (homeOpenCatalogBtn) homeOpenCatalogBtn.addEventListener("click", openRepertoireModal);
-  document.getElementById("closeGlobalDrawerBtn").addEventListener("click", () => closeDrawer("globalDrawer", "globalDrawerBackdrop"));
-  document.getElementById("globalDrawerBackdrop").addEventListener("click", () => closeDrawer("globalDrawer", "globalDrawerBackdrop"));
-
-  /* --- Resynchronisation automatique au retour de la connexion --- */
-  window.addEventListener("online", () => {
-    if (isCloudEnabled() && currentUser && currentUser.mode === "cloud" && (cloudSyncOffline || cloudSyncDirty)) {
-      scheduleCloudSave(true);
-    }
-  });
-
-  /* --- Raccourcis clavier : Échap (fermer tiroirs/modales), Espace (réécouter), Entrée (nouveau) --- */
-  document.addEventListener("keydown", e => {
-    const exDrawerOpen = !document.getElementById("exerciseDrawerBackdrop").classList.contains("hidden");
-    const glDrawerOpen = !document.getElementById("globalDrawerBackdrop").classList.contains("hidden");
-    const repModalOpen = !document.getElementById("repertoireModal").classList.contains("hidden");
-    const authModalOpen = !document.getElementById("authModal").classList.contains("hidden");
-    const progEditorOpen = !document.getElementById("programEditorModal").classList.contains("hidden");
-    const progTransOpen = !document.getElementById("programTransitionModal").classList.contains("hidden");
-    const progSumOpen = !document.getElementById("programSummaryModal").classList.contains("hidden");
-
-    if (e.key === "Escape") {
-      if (exDrawerOpen) { closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop"); return; }
-      if (glDrawerOpen) { closeDrawer("globalDrawer", "globalDrawerBackdrop"); return; }
-      if (repModalOpen) { closeRepertoireModal(); return; }
-      if (authModalOpen) { closeAuthModal(); return; }
-      if (progEditorOpen) { closeProgramEditor(); return; }
-      return;
-    }
-
-    const anyOverlayOpen = exDrawerOpen || glDrawerOpen || repModalOpen || authModalOpen || progEditorOpen || progTransOpen || progSumOpen;
-    if (anyOverlayOpen || currentView === "home") return;
-
-    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A") return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-    if (e.code === "Space") {
-      e.preventDefault();
-      if (!isPlayingAudio && !isCalibrating) playExerciseAudio(false);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      if (!isPlayingAudio && !isCalibrating) startNewExercise();
-    }
-  });
-
-  let resizeTimer = null;
-  const handleViewportResize = () => {
-    if (resizeTimer) clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (currentView !== "home" && typeof renderMainStaff === "function") renderMainStaff();
-    }, 120);
-  };
-  window.addEventListener("resize", handleViewportResize);
-  window.addEventListener("orientationchange", handleViewportResize);
-
-  document.getElementById("applyExerciseSettingsBtn").addEventListener("click", () => {
-    if (editingProgramStepIndex !== null) {
-      finishStepSettingsDrawer(true);
-      closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop");
-      return;
-    }
-    savePrefs();
-    closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop");
-    startNewExercise();
-  });
-
-  document.getElementById("btnNewEx").addEventListener("click", startNewExercise);
-  document.getElementById("btnReplayEx").addEventListener("click", () => playExerciseAudio(false));
-  document.getElementById("btnCaptureEx").addEventListener("click", () => startExerciseCapture(false));
-  document.getElementById("btnSkipEx").addEventListener("click", skipOrRevealExercise);
-  document.getElementById("btnValidateFaults").addEventListener("click", validateFaultsSelection);
-  document.getElementById("btnPlayCorrectFaults").addEventListener("click", () => playExerciseAudio(false, true));
-  document.getElementById("btnPlayFaultyAgain").addEventListener("click", () => playExerciseAudio(false, false));
-
-  document.getElementById("intervalSubmodeSelect").addEventListener("change", e => {
-    intervalSubmode = e.target.value === "voice" ? "voice" : "piano";
-    if (currentView === "interval") {
-      document.getElementById("vocalLiveBox").classList.toggle("hidden", intervalSubmode !== "voice");
-    }
-    savePrefs();
-  });
-
-  document.getElementById("sightWithLyricsToggle").addEventListener("change", e => {
-    sightWithLyrics = e.target.checked;
-    savePrefs();
-    if (currentView === "sight_singing") renderMainStaff();
-  });
-  document.getElementById("sightRhythmModeSelect").addEventListener("change", e => {
-    syncSightRhythmUI(e.target.value);
-    savePrefs();
-  });
-  document.getElementById("sightMeterSelect").addEventListener("change", () => {
-    syncRhythmCellGridVisibility();
-    savePrefs();
-  });
-  document.getElementById("sightBpmRange").addEventListener("input", e => {
-    document.getElementById("sightBpmLabel").textContent = `${e.target.value} BPM`;
-    savePrefs();
-  });
-  document.querySelectorAll(".rpreset-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const meterId = document.getElementById("sightMeterSelect").value || "4/4";
-      const meter = SIGHT_METERS[meterId] || SIGHT_METERS["4/4"];
-      const preset = btn.dataset.rpreset;
-      document.querySelectorAll(`.rhythm-cell-cb[data-meter-type="${meter.type}"]`).forEach(cb => {
-        const cell = RHYTHM_CELLS.find(c => c.id === cb.value);
-        if (cell) cb.checked = cell.preset.includes(preset);
-      });
-      savePrefs();
-    });
-  });
-  document.getElementById("sightMetronomeClickToggle").addEventListener("change", savePrefs);
-  document.getElementById("sightClefSelect").addEventListener("change", savePrefs);
-  document.getElementById("sightInternalSelect").addEventListener("change", savePrefs);
-  const sightMinSel = document.getElementById("sightMinNoteSelect");
-  const sightMaxSel = document.getElementById("sightMaxNoteSelect");
-  if (sightMinSel && sightMaxSel) {
-    sightMinSel.addEventListener("change", () => {
-      if (sightMinSel.value !== "auto" && sightMaxSel.value !== "auto" && Number(sightMinSel.value) > Number(sightMaxSel.value)) {
-        sightMaxSel.value = sightMinSel.value;
-      }
-      savePrefs();
-    });
-    sightMaxSel.addEventListener("change", () => {
-      if (sightMinSel.value !== "auto" && sightMaxSel.value !== "auto" && Number(sightMaxSel.value) < Number(sightMinSel.value)) {
-        sightMinSel.value = sightMaxSel.value;
-      }
-      savePrefs();
-    });
-  }
-
-  document.getElementById("arpDisplaySelect").addEventListener("change", () => {
-    savePrefs();
-    renderMainStaff();
-  });
-  document.getElementById("arpOrderSelect").addEventListener("change", savePrefs);
-
-  document.querySelectorAll(".qpreset-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const cls = btn.dataset.qtarget === "single" ? "single-qual-cb" : btn.dataset.qtarget === "arp" ? "arp-qual-cb" : "prog-qual-cb";
-      const preset = btn.dataset.qpreset;
-      document.querySelectorAll(`.${cls}`).forEach(cb => {
-        const q = CHORD_QUALITIES.find(x => x.id === cb.value);
-        if (q) cb.checked = q.preset.includes(preset);
-      });
-    });
-  });
-  document.querySelectorAll(".ipreset-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const preset = btn.dataset.ipreset;
-      document.querySelectorAll(".interval-cb").forEach(cb => {
-        const iv = INTERVAL_CATALOG.find(x => x.id === cb.value);
-        if (iv) cb.checked = iv.preset.includes(preset);
-      });
-    });
-  });
-  document.querySelectorAll(".step-preset-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const cls = btn.dataset.stepTarget === "mel" ? "mel-step-cb" : "sight-step-cb";
-      const preset = btn.dataset.stepPreset;
-      document.querySelectorAll(`.${cls}`).forEach(cb => {
-        const st = MELODIC_STEPS.find(x => String(x.semi) === cb.value);
-        if (st) cb.checked = st.preset.includes(preset);
-      });
-    });
-  });
-
-  document.getElementById("progSourceSelect").addEventListener("change", e => {
-    syncProgSourceUI(e.target.value);
-    savePrefs();
-  });
-  const btnProgInfo = document.getElementById("btnProgInfo");
-  if (btnProgInfo) btnProgInfo.addEventListener("click", () => toggleProgInfoPanel());
-  const closeProgInfoBtn = document.getElementById("closeProgInfoBtn");
-  if (closeProgInfoBtn) closeProgInfoBtn.addEventListener("click", () => toggleProgInfoPanel(false));
-  document.getElementById("btnOpenRepBrowserFromDrawer").addEventListener("click", () => {
-    if (editingProgramStepIndex === null) {
-      closeDrawer("exerciseDrawer", "exerciseDrawerBackdrop");
-    }
-    openRepertoireModal();
-  });
-  document.getElementById("closeRepModalBtn").addEventListener("click", closeRepertoireModal);
-  document.getElementById("repModalCancelBtn").addEventListener("click", closeRepertoireModal);
-  document.getElementById("repertoireModal").addEventListener("click", e => {
-    if (e.target.id === "repertoireModal") closeRepertoireModal();
-  });
-  document.getElementById("repModalApplyBtn").addEventListener("click", () => {
-    document.getElementById("progSourceSelect").value = "custom";
-    syncProgSourceUI("custom");
-    savePrefs();
-    closeRepertoireModal();
-    if (editingProgramStepIndex === null && currentView === "progression") startNewExercise();
-  });
-  ["repSearchInput", "repModalComposer", "repModalStyle", "repModalMode"].forEach(id => {
-    const evt = id === "repSearchInput" ? "input" : "change";
-    document.getElementById(id).addEventListener(evt, renderRepertoireCatalog);
-  });
-  document.getElementById("repSelectFilteredBtn").addEventListener("click", () => {
-    getModalFilteredProgressions().forEach(p => selectedRepertoireIds.add(p.id));
-    savePrefs();
-    renderRepertoireCatalog();
-  });
-  document.getElementById("repDeselectFilteredBtn").addEventListener("click", () => {
-    getModalFilteredProgressions().forEach(p => selectedRepertoireIds.delete(p.id));
-    savePrefs();
-    renderRepertoireCatalog();
-  });
-  document.getElementById("repOnlySelectedToggle").addEventListener("click", () => {
-    repModalOnlySelected = !repModalOnlySelected;
-    const btn = document.getElementById("repOnlySelectedToggle");
-    btn.className = `px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer ${repModalOnlySelected ? "btn-accent" : "btn-soft"}`;
-    renderRepertoireCatalog();
-  });
-  ["progFilterComposer", "progFilterStyle", "progFilterWork"].forEach(id => {
-    document.getElementById(id).addEventListener("change", updateRepertoireCountIndicators);
-  });
-  document.getElementById("melodyVoiceModeSelect").addEventListener("change", e => {
-    const is2V = e.target.value === "2";
-    document.getElementById("melody1VOptions").classList.toggle("hidden", is2V);
-    document.getElementById("melody2VOptions").classList.toggle("hidden", !is2V);
-  });
-  document.getElementById("melodyTempoRange").addEventListener("input", e => {
-    document.getElementById("melodyTempoLabel").textContent = `${e.target.value} BPM`;
-  });
-
-  document.querySelectorAll("[data-set-theme]").forEach(btn => btn.addEventListener("click", () => applyAppearance(btn.dataset.setTheme, null, null, null)));
-  document.querySelectorAll("[data-set-accent]").forEach(btn => btn.addEventListener("click", () => applyAppearance(null, btn.dataset.setAccent, null, null)));
-  document.getElementById("uiFontSelect").addEventListener("change", e => applyAppearance(null, null, e.target.value, null));
-  document.getElementById("uiStaffSizeSelect").addEventListener("change", e => applyAppearance(null, null, null, e.target.value));
-  ["volRange", "revRange", "a4Input", "preampRange", "threshRange", "vocalTolRange"].forEach(id => {
-    document.getElementById(id).addEventListener("input", () => { updateAudioSlidersUI(); savePrefs(); });
-  });
-  ["autoListenToggle", "keySelect", "instrumentSelect"].forEach(id => {
-    document.getElementById(id).addEventListener("change", savePrefs);
-  });
-
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && audioCtx && (audioCtx.state === "suspended" || audioCtx.state === "interrupted")) {
-      audioCtx.resume().catch(() => {});
-    }
-    if (document.hidden) {
-      releaseScreenWakeLock();
-    } else if (typeof currentView !== "undefined" && VIEW_META[currentView]) {
-      acquireScreenWakeLock();
-    }
-  });
-
-  /* Déverrouille uniquement la lecture audio au premier toucher (le micro est demandé uniquement à l'entrée d'un atelier d'écoute) */
-  document.addEventListener("pointerdown", () => {
-    ensureAudioContext();
-  }, { once: true });
-
-  const staffContainer = document.querySelector("#view-exercise .staff-container");
-  if (staffContainer) {
-    let touchStartX = null;
-    let touchStartY = null;
-    let touchStartTime = 0;
-
-    staffContainer.addEventListener("touchstart", e => {
-      if (e.touches.length !== 1) return;
-      touchStartX = e.touches[0].clientX;
-      touchStartY = e.touches[0].clientY;
-      touchStartTime = Date.now();
-    }, { passive: true });
-
-    staffContainer.addEventListener("touchend", e => {
-      if (touchStartX === null || touchStartY === null) return;
-      const t = e.changedTouches[0];
-      const dx = t.clientX - touchStartX;
-      const dy = t.clientY - touchStartY;
-      const dt = Date.now() - touchStartTime;
-      touchStartX = null;
-      touchStartY = null;
-
-      if (Math.abs(dx) > 75 && Math.abs(dx) > Math.abs(dy) * 1.6 && dt < 500) {
-        if (!isPlayingAudio && !isCalibrating) startNewExercise();
-        return;
-      }
-
-      if (
-        Math.abs(dx) < 12 &&
-        Math.abs(dy) < 12 &&
-        dt < 300 &&
-        currentView !== "faults" &&
-        !isPlayingAudio &&
-        !isCalibrating
-      ) {
-        playExerciseAudio(false);
-      }
-    }, { passive: true });
-  }
-}
-
+/* =========================================================================
+   OBSERVATEURS VISUELS (ACCORDEUR VOCAL & HALO D'ÉCOUTE)
+   ========================================================================= */
 function observeListenStateForHalo() {
-  const dot = document.getElementById("listenStateDot");
-  const text = document.getElementById("listenStateText");
-  if (!dot || !text || typeof MutationObserver === "undefined") return;
-  const syncHalo = () => {
-    const label = (text.textContent || "").toLowerCase();
-    const isListening = label.includes("écoute") || label.includes("chantez") || label.includes("note ");
-    dot.classList.toggle("animate-ping", isListening);
-    dot.classList.toggle("bg-emerald-500", isListening);
-  };
-  new MutationObserver(syncHalo).observe(text, { childList: true, characterData: true, subtree: true });
+  const pill = document.getElementById("listenStatePill");
+  const textEl = document.getElementById("listenStateText");
+  if (!pill || !textEl || typeof MutationObserver === "undefined") return;
+  const obs = new MutationObserver(() => {
+    const txt = (textEl.textContent || "").toLowerCase();
+    const isListening = txt.includes("écoute") || txt.includes("chantez") || txt.includes("note ");
+    pill.style.borderColor = isListening ? "var(--accent)" : "";
+  });
+  obs.observe(textEl, { childList: true, characterData: true, subtree: true });
 }
 
 function observeVocalCentsForTuner() {
   const centsEl = document.getElementById("vocalCentsReadout");
   const needle = document.getElementById("vocalTunerNeedle");
   if (!centsEl || !needle || typeof MutationObserver === "undefined") return;
-  const syncNeedle = () => {
-    const raw = (centsEl.textContent || "").replace("c", "").trim();
-    const val = parseFloat(raw);
-    if (!Number.isFinite(val)) {
+  const obs = new MutationObserver(() => {
+    const m = (centsEl.textContent || "").match(/([+-]?\d+)/);
+    if (!m) {
       needle.style.left = "50%";
       needle.className = "absolute top-0.5 bottom-0.5 left-1/2 -translate-x-1/2 w-2 rounded-full bg-slate-400 transition-[left,background-color] duration-75";
       return;
     }
-    const clamped = Math.max(-50, Math.min(50, val));
-    const pct = 50 + (clamped / 50) * 44;
-    const isInTune = Math.abs(val) <= 20;
+    const c = Math.max(-50, Math.min(50, Number(m[1])));
+    const pct = 50 + (c / 50) * 44;
+    const absC = Math.abs(c);
+    const col = absC <= 18 ? "bg-emerald-500" : absC <= 35 ? "bg-amber-500" : "bg-rose-500";
     needle.style.left = `${pct}%`;
-    needle.className = `absolute top-0.5 bottom-0.5 -translate-x-1/2 w-2 rounded-full transition-[left,background-color] duration-75 ${isInTune ? "bg-emerald-500" : "bg-amber-500"}`;
-  };
-  new MutationObserver(syncNeedle).observe(centsEl, { childList: true, characterData: true, subtree: true });
+    needle.className = `absolute top-0.5 bottom-0.5 -translate-x-1/2 w-2 rounded-full ${col} transition-[left,background-color] duration-75`;
+  });
+  obs.observe(centsEl, { childList: true, characterData: true, subtree: true });
+}
+
+/* =========================================================================
+   BRANCHEMENT DES ÉVÉNEMENTS DE L'INTERFACE
+   ========================================================================= */
+function wireEvents() {
+  // Navigation accueil & ateliers
+  document.getElementById("navHomeBtn")?.addEventListener("click", () => {
+    if (activeProgramSession) {
+      exitProgramSession(true);
+    } else {
+      switchView("home");
+    }
+  });
+
+  document.querySelectorAll("[data-goto]").forEach(btn => {
+    btn.addEventListener("click", () => switchView(btn.dataset.goto));
+  });
+
+  document.getElementById("quickNavSelect")?.addEventListener("change", e => {
+    if (activeProgramSession) exitProgramSession(false);
+    switchView(e.target.value);
+  });
+
+  document.getElementById("homeOpenCatalogBtn")?.addEventListener("click", openRepertoireModal);
+  document.getElementById("btnOpenRepBrowserFromDrawer")?.addEventListener("click", openRepertoireModal);
+
+  // Micro & tiroirs
+  document.getElementById("navMicBtn")?.addEventListener("click", () => {
+    if (!isMicReady) activateMicrophone(false);
+    else openGlobalDrawer();
+  });
+  document.getElementById("openExerciseDrawerBtn")?.addEventListener("click", openExerciseDrawer);
+  document.getElementById("closeExerciseDrawerBtn")?.addEventListener("click", () => closeExerciseDrawer(true));
+  document.getElementById("exerciseDrawerBackdrop")?.addEventListener("click", () => closeExerciseDrawer(true));
+
+  document.getElementById("openGlobalDrawerBtn")?.addEventListener("click", openGlobalDrawer);
+  document.getElementById("closeGlobalDrawerBtn")?.addEventListener("click", closeGlobalDrawer);
+  document.getElementById("globalDrawerBackdrop")?.addEventListener("click", closeGlobalDrawer);
+
+  // Barre de transport d'exercice
+  document.getElementById("btnReplayEx")?.addEventListener("click", () => {
+    playExerciseAudio(currentView === "progression" && progStep > 0 && progStep < progTasks.length, false);
+  });
+  document.getElementById("btnNewEx")?.addEventListener("click", () => startNewExercise());
+  document.getElementById("btnCaptureEx")?.addEventListener("click", () => startExerciseCapture(false));
+  document.getElementById("btnSkipEx")?.addEventListener("click", skipCurrentExercise);
+  document.getElementById("btnValidateFaults")?.addEventListener("click", validateFaults);
+  document.getElementById("btnPlayCorrectFaults")?.addEventListener("click", () => playExerciseAudio(false, true));
+  document.getElementById("btnPlayFaultyAgain")?.addEventListener("click", () => playExerciseAudio(false, false));
+
+  // Panneau info extrait (?)
+  document.getElementById("btnProgInfo")?.addEventListener("click", toggleProgInfoPanel);
+  document.getElementById("closeProgInfoBtn")?.addEventListener("click", () => {
+    document.getElementById("progInfoPanel")?.classList.add("hidden");
+  });
+
+  // Bouton Appliquer dans le tiroir Paramètres
+  document.getElementById("applyExerciseSettingsBtn")?.addEventListener("click", () => {
+    if (drawerProgramStepIndex !== null) {
+      const step = editingProgramSteps[drawerProgramStepIndex];
+      if (step) {
+        step.settings = captureExerciseSettingsSnapshot(step.mode);
+        renderProgramEditorSteps();
+      }
+      closeExerciseDrawer(true);
+      showToast("Réglages enregistrés dans l'étape.", "ok");
+      return;
+    }
+
+    intervalSubmode = document.getElementById("intervalSubmodeSelect")?.value === "voice" ? "voice" : "piano";
+    sightWithLyrics = Boolean(document.getElementById("sightWithLyricsToggle")?.checked);
+    savePrefs();
+    closeExerciseDrawer(false);
+    if (currentView !== "home") startNewExercise();
+  });
+
+  // Contrôles dynamiques du tiroir Paramètres
+  document.getElementById("progSourceSelect")?.addEventListener("change", e => {
+    syncProgSourceUI(e.target.value);
+    savePrefs();
+  });
+  ["progFilterComposer", "progFilterStyle", "progFilterWork"].forEach(id => {
+    document.getElementById(id)?.addEventListener("change", updateRepertoireCountIndicators);
+  });
+  document.getElementById("melodyVoiceModeSelect")?.addEventListener("change", syncMelodyVoiceModeUI);
+  document.getElementById("sightRhythmModeSelect")?.addEventListener("change", syncSightRhythmUI);
+  document.getElementById("sightMeterSelect")?.addEventListener("change", () => rebuildSightRhythmCellGrid());
+  document.getElementById("intervalSubmodeSelect")?.addEventListener("change", e => {
+    intervalSubmode = e.target.value === "voice" ? "voice" : "piano";
+  });
+  document.getElementById("sightWithLyricsToggle")?.addEventListener("change", e => {
+    sightWithLyrics = e.target.checked;
+  });
+
+  document.querySelectorAll(".qpreset-btn").forEach(btn => {
+    btn.addEventListener("click", () => applyQualityPreset(btn.dataset.qtarget, btn.dataset.qpreset));
+  });
+  document.querySelectorAll(".step-preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => applyStepPreset(btn.dataset.stepTarget, btn.dataset.stepPreset));
+  });
+  document.querySelectorAll(".ipreset-btn").forEach(btn => {
+    btn.addEventListener("click", () => applyIntervalPreset(btn.dataset.ipreset));
+  });
+  document.querySelectorAll(".rpreset-btn").forEach(btn => {
+    btn.addEventListener("click", () => applyRhythmPreset(btn.dataset.rpreset));
+  });
+
+  // Apparence & Audio
+  document.querySelectorAll("[data-set-theme]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      applyAppearance({ theme: btn.dataset.setTheme });
+      savePrefs();
+    });
+  });
+  document.querySelectorAll("[data-set-accent]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      applyAppearance({ accent: btn.dataset.setAccent });
+      savePrefs();
+    });
+  });
+  document.getElementById("uiFontSelect")?.addEventListener("change", e => {
+    applyAppearance({ font: e.target.value });
+    savePrefs();
+  });
+  document.getElementById("uiStaffSizeSelect")?.addEventListener("change", e => {
+    applyAppearance({ staff: e.target.value });
+    savePrefs();
+  });
+
+  // Sélecteur d'instrument : préchargement immédiat dès la sélection
+  document.getElementById("instrumentSelect")?.addEventListener("change", async e => {
+    const inst = e.target.value === "strings" ? "strings" : "piano";
+    savePrefs();
+    const ok = await ensureAudioContext();
+    if (ok) preloadInstrumentSamples(inst);
+    showToast(inst === "strings" ? "Ensemble de cordes sélectionné (chargement…)" : "Piano à queue sélectionné.", "info");
+  });
+
+  ["volRange", "revRange", "a4Input", "preampRange", "threshRange", "melodyTempoRange", "sightBpmRange", "vocalTolRange"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("input", updateAudioSlidersUI);
+    el.addEventListener("change", () => { updateAudioSlidersUI(); savePrefs(); });
+  });
+  document.getElementById("autoListenToggle")?.addEventListener("change", savePrefs);
+  document.getElementById("calibrateSilenceBtn")?.addEventListener("click", calibrateSilence);
+
+  // Catalogue visuel sur portée
+  document.getElementById("closeRepModalBtn")?.addEventListener("click", closeRepertoireModal);
+  document.getElementById("repModalCancelBtn")?.addEventListener("click", closeRepertoireModal);
+  document.getElementById("repSearchInput")?.addEventListener("input", renderRepertoireModalList);
+  ["repModalComposer", "repModalStyle", "repModalMode"].forEach(id => {
+    document.getElementById(id)?.addEventListener("change", renderRepertoireModalList);
+  });
+  document.getElementById("repSelectFilteredBtn")?.addEventListener("click", () => {
+    getModalFilteredCatalog().forEach(p => setProgChecked(p, true));
+    savePrefs();
+    updateRepertoireCountIndicators();
+    renderRepertoireModalList();
+  });
+  document.getElementById("repDeselectFilteredBtn")?.addEventListener("click", () => {
+    getModalFilteredCatalog().forEach(p => setProgChecked(p, false));
+    savePrefs();
+    updateRepertoireCountIndicators();
+    renderRepertoireModalList();
+  });
+  document.getElementById("repOnlySelectedToggle")?.addEventListener("click", e => {
+    repModalOnlySelected = !repModalOnlySelected;
+    e.currentTarget.classList.toggle("btn-accent", repModalOnlySelected);
+    e.currentTarget.classList.toggle("btn-soft", !repModalOnlySelected);
+    renderRepertoireModalList();
+  });
+  document.getElementById("repModalApplyBtn")?.addEventListener("click", () => {
+    const srcEl = document.getElementById("progSourceSelect");
+    const targetSrc = (selectedRepertoireIds.size === 0 && selectedMarcheIds.size > 0) ? "marches" : "custom";
+    if (srcEl) srcEl.value = targetSrc;
+    syncProgSourceUI(targetSrc);
+    savePrefs();
+    closeRepertoireModal();
+    closeExerciseDrawer(false);
+    switchView("progression");
+  });
+
+  // Programmes d'entraînement
+  document.getElementById("homeNewProgramBtn")?.addEventListener("click", () => openProgramEditor(null));
+  document.getElementById("homeProgramsLoginBtn")?.addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("closeProgramEditorBtn")?.addEventListener("click", closeProgramEditor);
+  document.getElementById("cancelProgramEditorBtn")?.addEventListener("click", closeProgramEditor);
+  document.getElementById("addProgramStepBtn")?.addEventListener("click", () => {
+    editingProgramSteps.push({
+      mode: "interval",
+      count: 3,
+      settings: captureExerciseSettingsSnapshot("interval")
+    });
+    renderProgramEditorSteps();
+  });
+  document.getElementById("saveProgramBtn")?.addEventListener("click", saveCurrentProgramFromEditor);
+
+  document.getElementById("exitProgramSessionBtn")?.addEventListener("click", () => {
+    if (!exitProgramArmed) {
+      exitProgramArmed = true;
+      updateProgramSessionPill();
+      setTimeout(() => {
+        if (exitProgramArmed) {
+          exitProgramArmed = false;
+          updateProgramSessionPill();
+        }
+      }, 3500);
+      return;
+    }
+    exitProgramSession(true);
+  });
+
+  document.getElementById("progTransQuitBtn")?.addEventListener("click", () => exitProgramSession(true));
+  document.getElementById("progTransContinueBtn")?.addEventListener("click", () => {
+    document.getElementById("programTransitionModal")?.classList.add("hidden");
+    if (!activeProgramSession) return;
+    activeProgramSession.stepIndex += 1;
+    activeProgramSession.stepDone = 0;
+    launchCurrentProgramStep();
+  });
+
+  document.getElementById("progSumHomeBtn")?.addEventListener("click", () => {
+    document.getElementById("programSummaryModal")?.classList.add("hidden");
+    switchView("home");
+  });
+  document.getElementById("progSumRestartBtn")?.addEventListener("click", () => {
+    const modal = document.getElementById("programSummaryModal");
+    const lastId = modal ? modal.dataset.lastProgramId : null;
+    if (modal) modal.classList.add("hidden");
+    if (lastId) startProgramSession(lastId);
+  });
+
+  // Compte utilisateur
+  document.getElementById("navAccountBtn")?.addEventListener("click", () => openAuthModal("login"));
+  document.getElementById("closeAuthModalBtn")?.addEventListener("click", closeAuthModal);
+  document.getElementById("authTabLogin")?.addEventListener("click", () => setAuthModalTab("login"));
+  document.getElementById("authTabRegister")?.addEventListener("click", () => setAuthModalTab("register"));
+  document.getElementById("authForm")?.addEventListener("submit", handleAuthSubmit);
+  document.getElementById("authLogoutBtn")?.addEventListener("click", handleLogout);
+
+  document.getElementById("authResetScoresBtn")?.addEventListener("click", e => {
+    if (!resetScoresArmed) {
+      resetScoresArmed = true;
+      e.currentTarget.textContent = "Confirmer la remise à zéro ?";
+      return;
+    }
+    resetScoresArmed = false;
+    e.currentTarget.textContent = "Réinitialiser mes scores";
+    for (const k of Object.keys(scores)) {
+      scores[k].ok = 0;
+      scores[k].total = 0;
+    }
+    savePrefs();
+    renderProfileScoresGrid();
+    updateExerciseHeader();
+    showToast("Scores réinitialisés.", "info");
+  });
+
+  document.getElementById("authDeleteAccountBtn")?.addEventListener("click", async e => {
+    if (!currentUser) return;
+    if (!deleteAccountArmed) {
+      deleteAccountArmed = true;
+      e.currentTarget.textContent = "Confirmer la suppression définitive ?";
+      return;
+    }
+    deleteAccountArmed = false;
+    try {
+      if (isCloudEnabled() && currentUser.token) {
+        await callSupabaseRpc("delete_user_account", { p_token: currentUser.token });
+        safeStorageRemove(STORAGE_KEYS.cloudToken);
+      } else {
+        const db = loadLocalUsersDB();
+        delete db[currentUser.username.toLowerCase()];
+        saveLocalUsersDB(db);
+        safeStorageRemove(STORAGE_KEYS.localSession);
+      }
+      currentUser = null;
+      userPrograms = [];
+      updateAccountUI();
+      renderHomePrograms();
+      closeAuthModal();
+      showToast("Compte supprimé.", "info");
+    } catch (_) {
+      showToast("Suppression impossible hors-ligne.", "err");
+    }
+  });
+
+  // Raccourcis clavier (Échap, Espace, Entrée) & redimensionnement
+  window.addEventListener("keydown", e => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    const inField = tag === "input" || tag === "textarea" || tag === "select";
+
+    if (e.key === "Escape") {
+      closeExerciseDrawer(true);
+      closeGlobalDrawer();
+      closeRepertoireModal();
+      closeProgramEditor();
+      closeAuthModal();
+      return;
+    }
+    if (inField || currentView === "home") return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      document.getElementById("btnReplayEx")?.click();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btnNewEx")?.click();
+    }
+  });
+
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    if (currentView === "home") return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (typeof renderMainStaff === "function") renderMainStaff();
+    }, 120);
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && currentView !== "home") {
+      acquireScreenWakeLock();
+    }
+  });
+}
+
+/* =========================================================================
+   INITIALISATION SÉCURISÉE AU DÉMARRAGE
+   ========================================================================= */
+function safeStartupCall(label, fn) {
+  try {
+    fn();
+  } catch (err) {
+    showRuntimeErrorBanner(label, err);
+  }
 }
 
 function init() {
-  buildCheckboxGrids();
-  loadPrefs();
-  populateProgFilters();
-  updateAudioSlidersUI();
-  updateAccountUI();
-  renderHomePrograms();
-  wireEvents();
-  observeListenStateForHalo();
-  observeVocalCentsForTuner();
-  switchView("home");
-  restoreAuthSession().then(() => {
-    if (!isCloudEnabled() && currentUser) {
-      loadPrefs();
-      updateAudioSlidersUI();
-    }
-    updateAccountUI();
-    renderHomePrograms();
-    updateExerciseHeader();
-  });
+  if (appInitialized) return;
+  appInitialized = true;
 
-  // Enregistre le Service Worker pour le mode hors-ligne (HTTPS / localhost uniquement)
-  if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
+  safeStartupCall("buildCheckboxGrids", buildCheckboxGrids);
+  safeStartupCall("loadPrefs", loadPrefs);
+  safeStartupCall("populateProgFilters", populateProgFilters);
+  safeStartupCall("updateAudioSlidersUI", updateAudioSlidersUI);
+  safeStartupCall("updateAccountUI", updateAccountUI);
+  safeStartupCall("renderHomePrograms", renderHomePrograms);
+  safeStartupCall("wireEvents", wireEvents);
+  safeStartupCall("observeListenStateForHalo", observeListenStateForHalo);
+  safeStartupCall("observeVocalCentsForTuner", observeVocalCentsForTuner);
+  safeStartupCall("switchView", () => switchView("home"));
+
+  restoreAuthSession().then(() => {
+    safeStartupCall("updateAccountUI (session)", updateAccountUI);
+    safeStartupCall("renderHomePrograms (session)", renderHomePrograms);
+    safeStartupCall("updateExerciseHeader (session)", updateExerciseHeader);
+  }).catch(err => showRuntimeErrorBanner("restoreAuthSession", err));
+
+  // Service Worker uniquement en HTTPS / localhost (jamais sur file://)
+  if (
+    "serviceWorker" in navigator &&
+    (window.location.protocol === "https:" || window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
+  ) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 }
 
-window.addEventListener("load", init);
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
+}

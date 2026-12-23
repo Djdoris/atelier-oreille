@@ -571,6 +571,204 @@ function getProportionalAdvance(durationBeats, showLyrics, lyric) {
   return w;
 }
 
+/* --- Répartition intelligente des voix sur la double portée (Piano / SATB) ---
+   Limites strictes de lisibilité (au plus 2 lignes supplémentaires) :
+   - Clé de Sol (réf. Mi4 = 30) : ne pas descendre jusqu'au Fa3 (24) → minimum Sol3 (25)
+   - Clé de Fa  (réf. Sol2 = 18) : ne pas monter au-dessus du Fa4 (31) → maximum Fa4 (31) */
+const GRAND_TREBLE_MIN_DIAT = 25; // Sol3 (G3) — Fa3 (24) interdit en clé de Sol
+const GRAND_BASS_MAX_DIAT = 31;   // Fa4  (F4) — Sol4 (32) interdit en clé de Fa
+const GRAND_SWITCH_PENALTY = 14.0;
+const GRAND_BALANCE_WEIGHT = 0.6;
+const GRAND_EMPTY_STAFF_PENALTY = 1.5;
+
+function getTrebleNoteCost(diat) {
+  if (diat < GRAND_TREBLE_MIN_DIAT) return Infinity;
+  if (diat >= 30) return 0;      // Mi4 et au-dessus (dans la portée de Sol)
+  if (diat === 29) return 0.2;   // Ré4 (sous la 1re ligne, 0 ligne suppl.)
+  if (diat === 28) return 0.89;  // Do4 (1re ligne suppl., léger départage vers Sol à égalité)
+  if (diat === 27) return 1.8;   // Si3 (espace sous la 1re ligne suppl.)
+  if (diat === 26) return 3.2;   // La3 (2e ligne suppl.)
+  return 5.0;                    // Sol3 (espace sous la 2e ligne suppl.)
+}
+
+function getBassNoteCost(diat) {
+  if (diat > GRAND_BASS_MAX_DIAT) return Infinity;
+  if (diat <= 26) return 0;      // La3 et en dessous (dans la portée de Fa)
+  if (diat === 27) return 0.2;   // Si3 (au-dessus de la 5e ligne, 0 ligne suppl.)
+  if (diat === 28) return 0.9;   // Do4 (1re ligne suppl.)
+  if (diat === 29) return 1.8;   // Ré4 (espace au-dessus de la 1re ligne suppl.)
+  if (diat === 30) return 3.2;   // Mi4 (2e ligne suppl.)
+  return 5.0;                    // Fa4 (espace au-dessus de la 2e ligne suppl.)
+}
+
+/**
+ * Apparie de façon monotone les voix de deux accords consécutifs (triés du grave à l'aigu)
+ * afin de suivre la continuité de chaque voix même si le nombre de notes change.
+ */
+function computeMonotonicVoiceMatch(prevMidis, curMidis) {
+  const n = prevMidis.length;
+  const m = curMidis.length;
+  if (n === 0 || m === 0) return [];
+  if (n === m) {
+    return Array.from({ length: n }, (_, i) => [i, i]);
+  }
+
+  const swapped = n < m;
+  const shortArr = swapped ? prevMidis : curMidis;
+  const longArr = swapped ? curMidis : prevMidis;
+  const S = shortArr.length;
+  const L = longArr.length;
+
+  const dp = Array.from({ length: S + 1 }, () => new Float64Array(L + 1).fill(Infinity));
+  const take = Array.from({ length: S + 1 }, () => new Uint8Array(L + 1));
+  for (let j = 0; j <= L; j++) dp[0][j] = 0;
+
+  for (let i = 1; i <= S; i++) {
+    for (let j = i; j <= L; j++) {
+      const skipCost = j > i ? dp[i][j - 1] : Infinity;
+      const matchCost = dp[i - 1][j - 1] + Math.abs(shortArr[i - 1] - longArr[j - 1]);
+      if (matchCost <= skipCost) {
+        dp[i][j] = matchCost;
+        take[i][j] = 1;
+      } else {
+        dp[i][j] = skipCost;
+        take[i][j] = 0;
+      }
+    }
+  }
+
+  const pairs = [];
+  let i = S;
+  let j = L;
+  while (i > 0 && j > 0) {
+    if (take[i][j] === 1) {
+      pairs.push(swapped ? [i - 1, j - 1] : [j - 1, i - 1]);
+      i -= 1;
+      j -= 1;
+    } else {
+      j -= 1;
+    }
+  }
+  return pairs.reverse();
+}
+
+/**
+ * Calcule par programmation dynamique la coupure optimale clé de Fa / clé de Sol
+ * sur toute la progression (en choisissant dès le 1er accord la portée la plus stable).
+ */
+function computeGrandStaffSplits(chordInfos) {
+  const T = chordInfos.length;
+  if (T === 0) return [];
+
+  const validSplitsPerChord = [];
+  const emissionCostsPerChord = [];
+
+  for (let t = 0; t < T; t++) {
+    const notes = chordInfos[t];
+    const k = notes.length;
+    if (k === 0) {
+      validSplitsPerChord.push([0]);
+      emissionCostsPerChord.push([0]);
+      continue;
+    }
+
+    let minSplit = 0;
+    let maxSplit = k;
+    for (let i = 0; i < k; i++) {
+      if (notes[i].diatonicIndex < GRAND_TREBLE_MIN_DIAT) minSplit = i + 1;
+      if (notes[i].diatonicIndex > GRAND_BASS_MAX_DIAT && i < maxSplit) maxSplit = i;
+    }
+    if (minSplit > maxSplit) {
+      minSplit = Math.min(k, minSplit);
+      maxSplit = minSplit;
+    }
+
+    const splits = [];
+    const costs = [];
+    for (let s = minSplit; s <= maxSplit; s++) {
+      let cost = 0;
+      for (let i = 0; i < s; i++) cost += getBassNoteCost(notes[i].diatonicIndex);
+      for (let i = s; i < k; i++) cost += getTrebleNoteCost(notes[i].diatonicIndex);
+      if (k >= 2) {
+        cost += GRAND_BALANCE_WEIGHT * Math.abs((k - s) - s);
+        if (s === 0 || s === k) cost += GRAND_EMPTY_STAFF_PENALTY;
+      }
+      splits.push(s);
+      costs.push(cost);
+    }
+    validSplitsPerChord.push(splits);
+    emissionCostsPerChord.push(costs);
+  }
+
+  const dp = [emissionCostsPerChord[0].slice()];
+  const back = [new Int32Array(validSplitsPerChord[0].length).fill(-1)];
+
+  for (let t = 1; t < T; t++) {
+    const prevSplits = validSplitsPerChord[t - 1];
+    const curSplits = validSplitsPerChord[t];
+    const prevMidis = chordInfos[t - 1].map(n => n.midi);
+    const curMidis = chordInfos[t].map(n => n.midi);
+    const links = computeMonotonicVoiceMatch(prevMidis, curMidis);
+
+    const curDp = new Array(curSplits.length).fill(Infinity);
+    const curBack = new Int32Array(curSplits.length).fill(0);
+
+    for (let ci = 0; ci < curSplits.length; ci++) {
+      const sCur = curSplits[ci];
+      const emit = emissionCostsPerChord[t][ci];
+      for (let pi = 0; pi < prevSplits.length; pi++) {
+        const sPrev = prevSplits[pi];
+        let switches = 0;
+        for (let li = 0; li < links.length; li++) {
+          const [pIdx, cIdx] = links[li];
+          if ((pIdx >= sPrev) !== (cIdx >= sCur)) switches += 1;
+        }
+        const total = dp[t - 1][pi] + switches * GRAND_SWITCH_PENALTY + emit;
+        if (total < curDp[ci]) {
+          curDp[ci] = total;
+          curBack[ci] = pi;
+        }
+      }
+    }
+    dp.push(curDp);
+    back.push(curBack);
+  }
+
+  const chosenSplitIndices = new Array(T).fill(0);
+  let bestLast = 0;
+  let bestCost = Infinity;
+  for (let i = 0; i < dp[T - 1].length; i++) {
+    if (dp[T - 1][i] < bestCost) {
+      bestCost = dp[T - 1][i];
+      bestLast = i;
+    }
+  }
+  chosenSplitIndices[T - 1] = bestLast;
+  for (let t = T - 1; t >= 1; t--) {
+    chosenSplitIndices[t - 1] = back[t][chosenSplitIndices[t]];
+  }
+
+  return chosenSplitIndices.map((si, t) => validSplitsPerChord[t][si]);
+}
+
+function computeGrandStaffPlanFromEntries(entries, keyObj) {
+  const safeKey = keyObj || activeKeyObj;
+  const chordInfos = entries.map(entry => {
+    const sorted = Array.from(new Set(entry.midis || [])).sort((a, b) => a - b);
+    return sorted.map(m => ({
+      midi: m,
+      diatonicIndex: midiToDiatonicInfo(m, safeKey.preferFlats, safeKey, entry.pcSpelling || null).diatonicIndex
+    }));
+  });
+  const splits = computeGrandStaffSplits(chordInfos);
+  return chordInfos.map((notes, idx) => {
+    const map = {};
+    const s = splits[idx];
+    notes.forEach((n, i) => { map[n.midi] = i >= s; });
+    return map;
+  });
+}
+
 function renderStaffIntoSvg(svg, options) {
   svg.innerHTML = "";
   svg._colBoxes = [];
@@ -625,7 +823,6 @@ function renderStaffIntoSvg(svg, options) {
     const sortedMidis = Array.from(new Set(col.midis || [])).sort((a, b) => a - b);
     const colAccUpdates = [];
     const placedMeta = sortedMidis.map(m => {
-      const useTreble = isGrand ? m >= 60 : true;
       const info = midiToDiatonicInfo(m, staffKeyObj.preferFlats, staffKeyObj, col.pcSpelling || null);
       let accidental = info.accidental;
 
@@ -641,9 +838,10 @@ function renderStaffIntoSvg(svg, options) {
         colAccUpdates.push({ step: info.step, accOffset: info.accOffset });
       }
 
-      const refDiat = isGrand ? (useTreble ? 30 : 18) : clefDef.refDiat;
+      const useTreble = !isGrand;
+      const refDiat = isGrand ? 30 : clefDef.refDiat;
       const stepOffset = info.diatonicIndex - refDiat;
-      return { midi: m, useTreble, stepOffset, accidental, xOffset: 0 };
+      return { midi: m, diatonicIndex: info.diatonicIndex, useTreble, stepOffset, accidental, xOffset: 0 };
     });
 
     if (stepAccState && colAccUpdates.length) {
@@ -653,7 +851,47 @@ function renderStaffIntoSvg(svg, options) {
       });
     }
 
-    const stemDownMap = {};
+    return { col, globalIdx, placedMeta, stemDownMap: {}, leftExtra: 0 };
+  });
+
+  // Affectation globale des portées sur la double portée (évite les sauts de voix)
+  if (isGrand) {
+    const autoItems = [];
+    preparedCols.forEach(item => {
+      if (item.col.emptySlotLabel || item.col.isRest || !item.placedMeta.length) return;
+      if (item.col.grandStaffMap) {
+        item.placedMeta.forEach(n => {
+          const hasAssigned = Object.prototype.hasOwnProperty.call(item.col.grandStaffMap, n.midi);
+          n.useTreble = hasAssigned ? Boolean(item.col.grandStaffMap[n.midi]) : (n.diatonicIndex >= 28);
+          n.stepOffset = n.diatonicIndex - (n.useTreble ? 30 : 18);
+        });
+      } else if (item.col.ignoreVoiceTracking) {
+        const [s] = computeGrandStaffSplits([item.placedMeta]);
+        item.placedMeta.forEach((n, i) => {
+          n.useTreble = i >= s;
+          n.stepOffset = n.diatonicIndex - (n.useTreble ? 30 : 18);
+        });
+      } else {
+        autoItems.push(item);
+      }
+    });
+
+    if (autoItems.length > 0) {
+      const splits = computeGrandStaffSplits(autoItems.map(it => it.placedMeta));
+      autoItems.forEach((item, t) => {
+        const s = splits[t];
+        item.placedMeta.forEach((n, i) => {
+          n.useTreble = i >= s;
+          n.stepOffset = n.diatonicIndex - (n.useTreble ? 30 : 18);
+        });
+      });
+    }
+  }
+
+  // Finalise les hampes, les secondes conjointes et la marge gauche après répartition des portées
+  preparedCols.forEach(item => {
+    if (item.col.emptySlotLabel || item.col.isRest) return;
+    const { placedMeta, stemDownMap, col } = item;
     if (isGrand) {
       const tGrp = placedMeta.filter(n => n.useTreble);
       const bGrp = placedMeta.filter(n => !n.useTreble);
@@ -668,8 +906,7 @@ function renderStaffIntoSvg(svg, options) {
 
     const hasAcc = placedMeta.some(n => Boolean(n.accidental));
     const hasLeftShift = placedMeta.some(n => n.xOffset < 0);
-    const leftExtra = (hasAcc ? 18 : 0) + (hasLeftShift ? 11 : 0) + (col.isInternal ? 10 : 0);
-    return { col, globalIdx, placedMeta, stemDownMap, leftExtra };
+    item.leftExtra = (hasAcc ? 18 : 0) + (hasLeftShift ? 11 : 0) + (col.isInternal ? 10 : 0);
   });
 
   const keySigWidth = keySigFifths ? Math.abs(keySigFifths) * 1.12 * S + 16 : 0;
@@ -750,8 +987,8 @@ function renderStaffIntoSvg(svg, options) {
     totalWidth = targetWidth;
   }
 
-  const sysHeight = isGrand ? 268 : (showLyrics ? (isCompactPhone && isDenseSingleStaff ? 148 : 186) : (isCompactPhone && isDenseSingleStaff ? 118 : 150));
-  const totalHeight = Math.max(isGrand ? 284 : 152, systems.length * sysHeight + (isCompactPhone && isDenseSingleStaff ? 8 : 20));
+  const sysHeight = isGrand ? 278 : (showLyrics ? (isCompactPhone && isDenseSingleStaff ? 148 : 186) : (isCompactPhone && isDenseSingleStaff ? 118 : 150));
+  const totalHeight = Math.max(isGrand ? 294 : 152, systems.length * sysHeight + (isCompactPhone && isDenseSingleStaff ? 8 : 20));
 
   svg.setAttribute("viewBox", `0 0 ${totalWidth} ${totalHeight}`);
   svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
@@ -760,8 +997,8 @@ function renderStaffIntoSvg(svg, options) {
 
   systems.forEach((sys, sysIdx) => {
     const yOffset = sysIdx * sysHeight;
-    const trebleBottomY = yOffset + (isGrand ? 108 : 98);
-    const bassBottomY = yOffset + 224;
+    const trebleBottomY = yOffset + (isGrand ? 106 : 98);
+    const bassBottomY = yOffset + 234;
     const isLastSystem = sysIdx === systems.length - 1;
     const sysLeftMargin = (useProportionalLayout && sysIdx > 0) ? baseLeftMargin : firstSysLeftMargin;
 
@@ -888,7 +1125,7 @@ function renderStaffIntoSvg(svg, options) {
       const hlW = useProportionalLayout ? Math.min(44, Math.max(30, slotW * 0.72)) : slotW * 0.88;
       const hlX = xCenter - hlW / 2;
       const hlY = yOffset + 12;
-      const hlH = isGrand ? 245 : (showLyrics ? 158 : 124);
+      const hlH = isGrand ? 255 : (showLyrics ? 158 : 124);
       svg._colBoxes[globalIdx] = { x: hlX, y: hlY, width: hlW, height: hlH };
 
       if (col.highlight) {
@@ -1066,7 +1303,7 @@ function renderStaffIntoSvg(svg, options) {
         const hitW = useProportionalLayout ? Math.min(46, Math.max(30, slotW * 0.85)) : slotW * 0.90;
         const hit = createSvgEl("rect", {
           x: xCenter - hitW / 2, y: yOffset + 10, width: hitW,
-          height: isGrand ? 248 : 126, rx: "10", fill: "transparent", class: "fault-col-hit"
+          height: isGrand ? 258 : 126, rx: "10", fill: "transparent", class: "fault-col-hit"
         });
         hit.addEventListener("click", () => onColumnClick(globalIdx));
         svg.appendChild(hit);
@@ -1218,7 +1455,8 @@ function renderMainStaff() {
           subColor: "#b91c1c",
           highlight: "err",
           drawStems: att.midis.length > 1,
-          drawBarline: true
+          drawBarline: true,
+          ignoreVoiceTracking: true
         });
       }
     }
@@ -1226,11 +1464,19 @@ function renderMainStaff() {
     trackCourtesyAccidentals = true;
     const doneCnt = progTasks.filter(t => t.status === "ok").length;
     document.getElementById("staffProgressBadge").textContent = `${doneCnt} / ${progTasks.length} accords`;
+    // Planifie dès le début l'affectation des voix sur l'ensemble de la progression
+    const progStaffPlan = progTasks.length
+      ? computeGrandStaffPlanFromEntries(
+          progTasks.map(ch => ({ midis: ch.notes, pcSpelling: ch.pcSpelling })),
+          { ...activeKeyObj, fifths: 0 }
+        )
+      : [];
     progTasks.forEach((ch, idx) => {
       if ((ch.status === "ok" || ch.status === "err") && ch.validatedNotes) {
         columns.push({
           midis: ch.validatedNotes,
           pcSpelling: ch.pcSpelling,
+          grandStaffMap: progStaffPlan[idx],
           topTitle: ch.chordName,
           subTitle: ch.inversionName,
           noteColor: ch.status === "ok" ? "#0f172a" : "#9f1239",
@@ -1250,13 +1496,15 @@ function renderMainStaff() {
           subColor: "#b91c1c",
           highlight: "err",
           drawStems: att.midis.length > 1,
-          drawBarline: idx > 0
+          drawBarline: idx > 0,
+          ignoreVoiceTracking: true
         });
       } else if (idx === 0) {
         const b = ch.notes[0];
         columns.push({
           midis: [b],
           pcSpelling: ch.pcSpelling,
+          grandStaffMap: progStaffPlan[idx],
           topTitle: `Basse : ${midiToName(b)}`,
           subTitle: "Départ",
           noteColor: "#b45309",
@@ -1291,10 +1539,15 @@ function renderMainStaff() {
     } else {
       const doneCnt = melodyTask.validatedMask.filter(Boolean).length;
       document.getElementById("staffProgressBadge").textContent = `${doneCnt} / ${melodyTask.steps.length} temps`;
+      const melStaffPlan = computeGrandStaffPlanFromEntries(
+        melodyTask.steps.map(st => ({ midis: [st.bas, st.sop], pcSpelling: null })),
+        { ...activeKeyObj, fifths: 0 }
+      );
       melodyTask.steps.forEach((st, idx) => {
         if (melodyTask.validatedMask[idx]) {
           columns.push({
             midis: [st.bas, st.sop],
+            grandStaffMap: melStaffPlan[idx],
             topTitle: `${midiToName(st.bas)} + ${midiToName(st.sop)}`,
             subTitle: idx === 0 ? "Départ" : `#${idx + 1}`,
             noteColor: idx === 0 ? "#b45309" : "#0f172a",

@@ -1,8 +1,7 @@
 /* =========================================================================
    SERVICE WORKER : MODE HORS-LIGNE (APP SHELL, POLICES & ÉCHANTILLONS AUDIO)
    ========================================================================= */
-
-const CACHE_NAME = "atelier-oreille-v2";
+const CACHE_NAME = "atelier-oreille-v3";
 
 // Fichiers essentiels de l'application pré-mis en cache à l'installation
 const APP_SHELL_ASSETS = [
@@ -13,6 +12,7 @@ const APP_SHELL_ASSETS = [
   "./manifest.json",
   "./js/theory.js",
   "./js/repertoire.js",
+  "./js/marches.js",
   "./js/lyrics.js",
   "./js/audio.js",
   "./js/dsp.js",

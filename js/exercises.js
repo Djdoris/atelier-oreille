@@ -322,16 +322,16 @@ function parseRepertoireKeySpec(keyRaw) {
 }
 
 /**
- * Compile et vérifie toutes les entrées de REPERTOIRE_RAW au chargement.
+ * Compile et vérifie toutes les entrées d'une base brute (répertoire ou marches) au chargement.
  * Signale toute anomalie dans la console (F12) sans bloquer les autres progressions.
  */
-function buildValidatedRepertoire(rawEntries) {
+function buildValidatedRepertoire(rawEntries, idPrefix = "rep", logLabel = "Répertoire") {
   const valid = [];
   const errors = [];
   const seenKeys = new Set();
 
   (Array.isArray(rawEntries) ? rawEntries : []).forEach((entry, idx) => {
-    const lineTag = `[Répertoire #${idx + 1}]`;
+    const lineTag = `[${logLabel} #${idx + 1}]`;
     if (!Array.isArray(entry) || entry.length < 6) {
       errors.push(`${lineTag} : format invalide (6 éléments attendus : [Titre, Compositeur, Œuvre, Style, Tonalité, Accords]).`);
       return;
@@ -373,12 +373,13 @@ function buildValidatedRepertoire(rawEntries) {
 
     const dupKey = `${cleanTitle.toLowerCase()}::${String(composer || "").trim().toLowerCase()}`;
     if (seenKeys.has(dupKey)) {
-      console.warn(`[Répertoire] Doublon détecté : "${cleanTitle}" (${composer || "—"}).`);
+      console.warn(`[${logLabel}] Doublon détecté : "${cleanTitle}" (${composer || "—"}).`);
     }
     seenKeys.add(dupKey);
 
     valid.push({
-      id: `rep_${idx + 1}`,
+      id: `${idPrefix}_${idx + 1}`,
+      category: idPrefix,
       title: cleanTitle,
       composer: String(composer || "").trim(),
       work: String(work || "").trim(),
@@ -394,16 +395,25 @@ function buildValidatedRepertoire(rawEntries) {
   });
 
   if (errors.length > 0) {
-    console.error(`[Répertoire] ${errors.length} erreur(s) détectée(s) dans js/repertoire.js :`);
+    console.error(`[${logLabel}] ${errors.length} erreur(s) détectée(s) :`);
     errors.forEach(err => console.error("  •", err));
   } else {
-    console.info(`[Répertoire] ${valid.length} progression(s) vérifiée(s) sans erreur.`);
+    console.info(`[${logLabel}] ${valid.length} progression(s) vérifiée(s) sans erreur.`);
   }
 
   return valid;
 }
 
-const REPERTOIRE_PROGRESSIONS = buildValidatedRepertoire(typeof REPERTOIRE_RAW !== "undefined" ? REPERTOIRE_RAW : []);
+const REPERTOIRE_PROGRESSIONS = buildValidatedRepertoire(
+  typeof REPERTOIRE_RAW !== "undefined" ? REPERTOIRE_RAW : [],
+  "rep",
+  "Répertoire"
+);
+const MARCHES_PROGRESSIONS = buildValidatedRepertoire(
+  typeof MARCHES_RAW !== "undefined" ? MARCHES_RAW : [],
+  "march",
+  "Marches harmoniques"
+);
 let currentRepertoireProg = null;
 
 /* =========================================================================
@@ -594,14 +604,18 @@ function generateSingleChordExercise() {
 
 function generateProgressionExercise(forcedProg = null) {
   activeKeyObj = resolveSelectedKey();
-  const source = forcedProg ? "custom" : document.getElementById("progSourceSelect").value;
+  const source = forcedProg
+    ? (forcedProg.category === "march" ? "marches" : "custom")
+    : document.getElementById("progSourceSelect").value;
   progTasks = [];
   progStep = 0;
   currentRepertoireProg = null;
 
-  if (source === "custom") {
+  if (source === "custom" || source === "marches") {
     const chosen = forcedProg || (() => {
-      const filtered = getFilteredRepertoireProgressions();
+      const filtered = source === "marches"
+        ? getFilteredMarchesProgressions()
+        : getFilteredRepertoireProgressions();
       return filtered.length > 0 ? filtered[Math.floor(Math.random() * filtered.length)] : null;
     })();
 
@@ -615,7 +629,7 @@ function generateProgressionExercise(forcedProg = null) {
         }
       }
 
-      progMetaLabel = `${chosen.title} (${chosen.composer || "Répertoire"})`;
+      progMetaLabel = `${chosen.title} (${chosen.composer || (source === "marches" ? "Marche harmonique" : "Répertoire")})`;
       const targetTonicPc = activeKeyObj.mode === "atonal" ? Math.floor(Math.random() * 12) : activeKeyObj.tonicPc;
       const refTonicPc = typeof chosen.refTonicPc === "number" ? chosen.refTonicPc : (chosen.mode === "minor" ? 9 : 0);
 
@@ -1946,70 +1960,121 @@ async function captureSightSingingRhythmic(isAuto) {
   let lastRenderedIdx = -1;
   let lastBeatShown = -1;
 
-  // Marge temporelle adaptée aux notes courtes (croches et doubles croches)
-  const getGracePulses = ev => {
-    if (!ev || ev.isRest) return 0;
-    const graceSec = ev.durationPulses <= 0.35 ? 0.068 : ev.durationPulses <= 0.65 ? 0.075 : 0.045;
-    return Math.min(0.24, graceSec / beatSec);
-  };
+  // Piste 1 : assignation exclusive (1 trame = 1 seule note, sans chevauchement grace avant le début)
+  // Une légère marge asymétrique de +20 ms en fin de note est autorisée uniquement si elle n'empiète pas sur une note suivante.
+  const evaluateEventsForLag = lagSec => {
+    const evs = sightTask.events;
+    const buckets = Array.from({ length: evs.length }, () => []);
+    const tailPulses = Math.min(0.08, 0.020 / beatSec);
 
-  // Fonction pure d'évaluation d'un événement pour un décalage de latence global donné (lagSec)
-  const computeEventState = (ev, lagSec) => {
-    if (!ev) return "pending";
-
-    if (ev.isRest) {
-      const rStart = ev.startPulse + ev.durationPulses * 0.18;
-      const rEnd = ev.startPulse + ev.durationPulses * 0.85;
-      let frames = 0, voiced = 0;
-      for (const s of capturedSamples) {
-        const p = (s.rawSec - lagSec) / beatSec;
-        if (p >= rStart && p <= rEnd) {
-          frames += 1;
-          if (s.voiced) voiced += 1;
-        }
-      }
-      const voicedRatio = frames > 0 ? voiced / frames : 0;
-      return voicedRatio <= 0.35 ? "ok" : "rhythm_err";
-    }
-
-    if (!ev.isSung) return "ok";
-
-    const isVeryShort = ev.durationPulses <= 0.35;
-    const isShort = ev.durationPulses <= 0.65;
-    const grace = getGracePulses(ev);
-    const winStart = isShort ? ev.startPulse - grace : ev.startPulse + ev.durationPulses * 0.06;
-    const winEnd = ev.startPulse + ev.durationPulses + grace;
-    const targetPc = ((ev.midi % 12) + 12) % 12;
-
-    let frames = 0, voiced = 0, pitchOk = 0;
     for (const s of capturedSamples) {
       const p = (s.rawSec - lagSec) / beatSec;
-      if (p >= winStart && p <= winEnd) {
+      if (p < 0) continue;
+
+      let assignedIdx = -1;
+      for (let k = 0; k < evs.length; k++) {
+        const ev = evs[k];
+        if (p >= ev.startPulse && p < ev.startPulse + ev.durationPulses) {
+          assignedIdx = k;
+          break;
+        }
+      }
+
+      // Fin de phrase : +20 ms attribués à la dernière note chantée
+      if (assignedIdx === -1 && evs.length > 0 && p >= sightTask.totalPulses && p <= sightTask.totalPulses + tailPulses) {
+        const lastEv = evs[evs.length - 1];
+        if (!lastEv.isRest && lastEv.isSung) assignedIdx = evs.length - 1;
+      }
+
+      // Note suivie d'un silence : +20 ms en fin de note dans la zone morte initiale du silence (sans empiéter sur le silence utile)
+      if (assignedIdx > 0 && evs[assignedIdx].isRest) {
+        const restEv = evs[assignedIdx];
+        const prevEv = evs[assignedIdx - 1];
+        const restDeadEnd = restEv.startPulse + Math.min(restEv.durationPulses * 0.18, tailPulses);
+        if (!prevEv.isRest && prevEv.isSung && p < restDeadEnd) {
+          assignedIdx = assignedIdx - 1;
+        }
+      }
+
+      if (assignedIdx >= 0) {
+        buckets[assignedIdx].push({ p, s });
+      }
+    }
+
+    return evs.map((ev, k) => {
+      if (!ev) return "pending";
+      const items = buckets[k];
+
+      if (ev.isRest) {
+        const rStart = ev.startPulse + ev.durationPulses * 0.18;
+        const rEnd = ev.startPulse + ev.durationPulses * 0.85;
+        let frames = 0, voiced = 0;
+        for (const { p, s } of items) {
+          if (p >= rStart && p <= rEnd) {
+            frames += 1;
+            if (s.voiced) voiced += 1;
+          }
+        }
+        const voicedRatio = frames > 0 ? voiced / frames : 0;
+        return voicedRatio <= 0.35 ? "ok" : "rhythm_err";
+      }
+
+      if (!ev.isSung) return "ok";
+
+      const isVeryShort = ev.durationPulses <= 0.35;
+      const isShort = ev.durationPulses <= 0.65;
+      const winStart = isShort ? ev.startPulse : ev.startPulse + ev.durationPulses * 0.06;
+      const targetPc = ((ev.midi % 12) + 12) % 12;
+
+      // Piste 2 : vérifie la dominance (note majoritaire / mode) et la tenue consécutive
+      let frames = 0, voiced = 0, pitchOk = 0;
+      let curPitchStreak = 0, maxPitchStreak = 0;
+      const pcCounts = new Int32Array(12);
+
+      for (const { p, s } of items) {
+        if (p < winStart) continue;
         frames += 1;
         if (s.voiced) {
           voiced += 1;
-          if (s.pc === targetPc && Math.abs(s.cents) <= tolCents) pitchOk += 1;
+          if (s.pc >= 0 && s.pc < 12) pcCounts[s.pc] += 1;
+          if (s.pc === targetPc && Math.abs(s.cents) <= tolCents) {
+            pitchOk += 1;
+            curPitchStreak += 1;
+            if (curPitchStreak > maxPitchStreak) maxPitchStreak = curPitchStreak;
+          } else {
+            curPitchStreak = 0;
+          }
+        } else {
+          curPitchStreak = 0;
         }
       }
-    }
 
-    if (isVeryShort) {
-      const hasVoice = voiced >= 1;
-      const pitchGood = pitchOk >= 1;
-      if (!hasVoice) return "rhythm_err";
-      return pitchGood ? "ok" : "pitch_warn";
-    } else if (isShort) {
-      // Sur les croches, évite que les notes voisines dans la marge grace ne fassent chuter le ratio
-      const hasVoice = voiced >= 2 || (frames > 0 && voiced / frames >= 0.16);
-      const pitchGood = pitchOk >= 2;
-      if (!hasVoice) return "rhythm_err";
-      return pitchGood ? "ok" : "pitch_warn";
-    } else {
-      const voicedRatio = frames > 0 ? voiced / frames : 0;
+      let maxOtherPcCount = 0;
+      for (let pc = 0; pc < 12; pc++) {
+        if (pc !== targetPc && pcCounts[pc] > maxOtherPcCount) {
+          maxOtherPcCount = pcCounts[pc];
+        }
+      }
+
       const pitchRatio = voiced > 0 ? pitchOk / voiced : 0;
-      if (voicedRatio < 0.22) return "rhythm_err";
-      return pitchRatio >= 0.35 ? "ok" : "pitch_warn";
-    }
+      const isDominant = pitchOk > 0 && pitchOk >= maxOtherPcCount;
+
+      if (isVeryShort) {
+        const hasVoice = voiced >= 2;
+        const pitchGood = maxPitchStreak >= 2 && pitchRatio >= 0.45 && isDominant;
+        if (!hasVoice) return "rhythm_err";
+        return pitchGood ? "ok" : "pitch_warn";
+      } else if (isShort) {
+        const hasVoice = voiced >= 2 || (frames > 0 && voiced / frames >= 0.16);
+        const pitchGood = maxPitchStreak >= 3 && pitchRatio >= 0.50 && isDominant;
+        if (!hasVoice) return "rhythm_err";
+        return pitchGood ? "ok" : "pitch_warn";
+      } else {
+        const voicedRatio = frames > 0 ? voiced / frames : 0;
+        if (voicedRatio < 0.22) return "rhythm_err";
+        return (pitchRatio >= 0.35 && isDominant) ? "ok" : "pitch_warn";
+      }
+    });
   };
 
   while (audioCtx.currentTime < pieceEnd + maxLagSec + 0.12) {
@@ -2033,7 +2098,8 @@ async function captureSightSingingRhythmic(isAuto) {
       renderSightBeatBar(beatsPerBar, beatInBar, `Mesure ${barNum} · Temps ${beatInBar + 1}`, false);
     }
 
-    const v = detectVocalPitch({ minCorr: 0.50, rmsFactor: 0.45 });
+    // Piste 3 : minCorr relevé à 0.56 pour filtrer les consonnes et souffles sans perdre en réactivité
+    const v = detectVocalPitch({ minCorr: 0.56, rmsFactor: 0.45 });
     capturedSamples.push({
       rawSec,
       voiced: Boolean(v),
@@ -2079,11 +2145,10 @@ async function captureSightSingingRhythmic(isAuto) {
 
   for (let candLag = minLagSec; candLag <= maxLagSec + 1e-6; candLag += 0.015) {
     let score = 0;
-    const states = new Array(sightTask.events.length);
+    const states = evaluateEventsForLag(candLag);
     for (let k = 0; k < sightTask.events.length; k++) {
       const ev = sightTask.events[k];
-      const st = computeEventState(ev, candLag);
-      states[k] = st;
+      const st = states[k];
       if (ev.isRest) {
         if (st === "ok") score += 1.8;
       } else if (ev.isSung) {
