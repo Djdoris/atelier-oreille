@@ -1149,16 +1149,18 @@ function renderStaffIntoSvg(svg, options) {
       }
 
       if (col.topTitle) {
+        const tSize = (useProportionalLayout && slotW < 42) ? "9.5" : "11.5";
         const tEl = createSvgEl("text", {
-          x: xCenter, y: yOffset + 22, "text-anchor": "middle", "font-size": "11.5", "font-weight": "700",
+          x: xCenter, y: yOffset + 22, "text-anchor": "middle", "font-size": tSize, "font-weight": "700",
           fill: col.titleColor || "#0f172a", "font-family": uiTextFont
         });
         tEl.textContent = col.topTitle;
         svg.appendChild(tEl);
       }
       if (col.subTitle) {
+        const sSize = (useProportionalLayout && slotW < 42) ? "8.5" : "10";
         const sEl = createSvgEl("text", {
-          x: xCenter, y: yOffset + 36, "text-anchor": "middle", "font-size": "10", "font-weight": "600",
+          x: xCenter, y: yOffset + 35, "text-anchor": "middle", "font-size": sSize, "font-weight": "600",
           fill: col.subColor || "#475569", "font-family": uiTextFont
         });
         sEl.textContent = col.subTitle;
@@ -1462,8 +1464,6 @@ function renderMainStaff() {
     }
   } else if (currentView === "progression") {
     trackCourtesyAccidentals = true;
-    const doneCnt = progTasks.filter(t => t.status === "ok").length;
-    document.getElementById("staffProgressBadge").textContent = `${doneCnt} / ${progTasks.length} accords`;
     // Planifie dès le début l'affectation des voix sur l'ensemble de la progression
     const progStaffPlan = progTasks.length
       ? computeGrandStaffPlanFromEntries(
@@ -1471,50 +1471,131 @@ function renderMainStaff() {
           { ...activeKeyObj, fifths: 0 }
         )
       : [];
-    progTasks.forEach((ch, idx) => {
-      if ((ch.status === "ok" || ch.status === "err") && ch.validatedNotes) {
-        columns.push({
-          midis: ch.validatedNotes,
-          pcSpelling: ch.pcSpelling,
-          grandStaffMap: progStaffPlan[idx],
-          topTitle: ch.chordName,
-          subTitle: ch.inversionName,
-          noteColor: ch.status === "ok" ? "#0f172a" : "#9f1239",
-          titleColor: ch.status === "ok" ? "#047857" : "#9f1239",
-          drawStems: true,
-          drawBarline: true
-        });
-      } else if (idx === progStep && ch.lastAttempt) {
-        const att = ch.lastAttempt;
-        columns.push({
-          midis: att.midis,
-          pcSpelling: att.pcSpelling,
-          topTitle: `Capté : ${att.chordName}`,
-          subTitle: att.subTitle,
-          noteColor: "#dc2626",
-          titleColor: "#dc2626",
-          subColor: "#b91c1c",
-          highlight: "err",
-          drawStems: att.midis.length > 1,
-          drawBarline: idx > 0,
-          ignoreVoiceTracking: true
-        });
-      } else if (idx === 0) {
-        const b = ch.notes[0];
-        columns.push({
-          midis: [b],
-          pcSpelling: ch.pcSpelling,
-          grandStaffMap: progStaffPlan[idx],
-          topTitle: `Basse : ${midiToName(b)}`,
-          subTitle: "Départ",
-          noteColor: "#b45309",
-          titleColor: "#b45309",
-          drawStems: false
-        });
+
+    if (progSubmode === "voice") {
+      const doneChords = progTasks.filter(t => t.status === "ok" || t.status === "err").length;
+      if (progStep >= progTasks.length) {
+        document.getElementById("staffProgressBadge").textContent = `Chantée (${doneChords}/${progTasks.length})`;
       } else {
-        columns.push({ emptySlotLabel: `#${idx + 1}`, drawBarline: true, highlight: idx === progStep ? "active" : null });
+        const curCh = progTasks[progStep];
+        const curSing = (curCh && curCh.singOrder) ? curCh.singOrder : (curCh ? curCh.notes : []);
+        const curDoneV = (curCh && curCh.validatedVoiceIndices) ? curCh.validatedVoiceIndices.size : 0;
+        document.getElementById("staffProgressBadge").textContent = `Acc. ${progStep + 1}/${progTasks.length} · ${curDoneV}/${curSing.length} voix`;
       }
-    });
+
+      progTasks.forEach((ch, idx) => {
+        const isDone = ch.status === "ok" || ch.status === "err";
+        const isActive = !isDone && idx === progStep;
+        const singOrder = Array.isArray(ch.singOrder) && ch.singOrder.length ? ch.singOrder : ch.notes;
+        const valSet = ch.validatedVoiceIndices instanceof Set ? ch.validatedVoiceIndices : new Set();
+        const curVIdx = typeof ch.voiceIdx === "number" ? ch.voiceIdx : 0;
+        const curTargetMidi = isActive && curVIdx < singOrder.length ? singOrder[curVIdx] : null;
+        const isUnisonNext = isActive && curVIdx > 0 && curVIdx < singOrder.length && singOrder[curVIdx] === singOrder[curVIdx - 1];
+
+        const perNoteColors = {};
+        ch.notes.forEach(m => {
+          if (ch.status === "ok") {
+            perNoteColors[m] = "#047857";
+          } else if (ch.status === "err") {
+            const idxs = [];
+            singOrder.forEach((sm, k) => { if (sm === m) idxs.push(k); });
+            const allVal = idxs.length > 0 && idxs.every(k => valSet.has(k));
+            perNoteColors[m] = allVal ? "#047857" : "#9f1239";
+          } else if (isActive) {
+            if (m === curTargetMidi) {
+              perNoteColors[m] = "#b45309";
+            } else {
+              const idxs = [];
+              singOrder.forEach((sm, k) => { if (sm === m) idxs.push(k); });
+              const allVal = idxs.length > 0 && idxs.every(k => valSet.has(k));
+              perNoteColors[m] = allVal ? "#047857" : "#0f172a";
+            }
+          } else {
+            perNoteColors[m] = "#0f172a";
+          }
+        });
+
+        const topTitle = isDone
+          ? ch.chordName
+          : isActive
+          ? `#${idx + 1} (${valSet.size}/${singOrder.length})`
+          : `#${idx + 1}`;
+        const subTitle = isDone
+          ? ch.inversionName
+          : isActive
+          ? (isUnisonNext ? "Unisson ×2" : idx === 0 ? `Basse ${midiToName(ch.notes[0])}` : "En cours")
+          : "";
+        const titleColor = ch.status === "ok"
+          ? "#047857"
+          : ch.status === "err"
+          ? "#9f1239"
+          : isActive
+          ? "#b45309"
+          : "#64748b";
+
+        columns.push({
+          midis: ch.notes,
+          pcSpelling: ch.pcSpelling,
+          grandStaffMap: progStaffPlan[idx],
+          perNoteColors,
+          topTitle,
+          subTitle,
+          noteColor: ch.status === "ok" ? "#047857" : "#0f172a",
+          titleColor,
+          subColor: isUnisonNext ? "#b45309" : "#475569",
+          highlight: (progPlayHighlightIdx === idx || isActive) ? "active" : null,
+          drawStems: true,
+          drawBarline: idx > 0
+        });
+      });
+    } else {
+      const doneCnt = progTasks.filter(t => t.status === "ok").length;
+      document.getElementById("staffProgressBadge").textContent = `${doneCnt} / ${progTasks.length} accords`;
+      progTasks.forEach((ch, idx) => {
+        if ((ch.status === "ok" || ch.status === "err") && ch.validatedNotes) {
+          columns.push({
+            midis: ch.validatedNotes,
+            pcSpelling: ch.pcSpelling,
+            grandStaffMap: progStaffPlan[idx],
+            topTitle: ch.chordName,
+            subTitle: ch.inversionName,
+            noteColor: ch.status === "ok" ? "#0f172a" : "#9f1239",
+            titleColor: ch.status === "ok" ? "#047857" : "#9f1239",
+            drawStems: true,
+            drawBarline: true
+          });
+        } else if (idx === progStep && ch.lastAttempt) {
+          const att = ch.lastAttempt;
+          columns.push({
+            midis: att.midis,
+            pcSpelling: att.pcSpelling,
+            topTitle: `Capté : ${att.chordName}`,
+            subTitle: att.subTitle,
+            noteColor: "#dc2626",
+            titleColor: "#dc2626",
+            subColor: "#b91c1c",
+            highlight: "err",
+            drawStems: att.midis.length > 1,
+            drawBarline: idx > 0,
+            ignoreVoiceTracking: true
+          });
+        } else if (idx === 0) {
+          const b = ch.notes[0];
+          columns.push({
+            midis: [b],
+            pcSpelling: ch.pcSpelling,
+            grandStaffMap: progStaffPlan[idx],
+            topTitle: `Basse : ${midiToName(b)}`,
+            subTitle: "Départ",
+            noteColor: "#b45309",
+            titleColor: "#b45309",
+            drawStems: false
+          });
+        } else {
+          columns.push({ emptySlotLabel: `#${idx + 1}`, drawBarline: true, highlight: idx === progStep ? "active" : null });
+        }
+      });
+    }
   } else if (currentView === "melody" && melodyTask) {
     keySigFifths = activeKeyObj.mode === "atonal" ? 0 : (activeKeyObj.fifths || 0);
     if (melodyTask.voices === 1) {
@@ -1637,6 +1718,29 @@ function renderMainStaff() {
           noteColor = "#b45309";
         }
 
+        // Affiche au-dessus de la note ce qui a été entendu par le logiciel en cas de non-validation
+        let topTitle = null;
+        let subTitle = null;
+        let titleColor = "#475569";
+        let subColor = "#64748b";
+        if (ev.evalState === "pitch_warn" || ev.evalState === "rhythm_err") {
+          const hi = ev.heardInfo;
+          const errCol = ev.evalState === "rhythm_err" ? "#e11d48" : "#d97706";
+          titleColor = errCol;
+          subColor = errCol;
+          if (hi && hi.midi !== null) {
+            topTitle = midiToName(hi.midi);
+            if (ev.isRest) {
+              subTitle = "sur sil.";
+            } else if (typeof hi.cents === "number" && Number.isFinite(hi.cents)) {
+              subTitle = `${hi.cents >= 0 ? "+" : ""}${hi.cents}c`;
+            }
+          } else {
+            topTitle = "Sil.";
+            subTitle = ev.isRest ? null : "0 voix";
+          }
+        }
+
         columns.push({
           midis: ev.isRest ? [] : [ev.midi],
           isRest: ev.isRest,
@@ -1645,6 +1749,10 @@ function renderMainStaff() {
           beamGroupId: ev.beamGroupId || null,
           barlineBefore: idx > 0 && ev.barIndex !== evs[idx - 1].barIndex,
           barlineAfterDouble: idx === evs.length - 1,
+          topTitle,
+          subTitle,
+          titleColor,
+          subColor,
           noteColor,
           highlight: hl,
           drawStems: true,
@@ -1667,9 +1775,22 @@ function renderMainStaff() {
         const isSung = singMask[idx];
         const isValidated = sightTask.validatedMask[idx];
         const isCurrent = isSung && sightTask.status === "pending" && idx === sightTask.currentIdx;
+        const heard = (!isValidated && sightTask.lastHeardByIdx) ? sightTask.lastHeardByIdx[idx] : null;
+        let topTitle = null;
+        let subTitle = null;
+        if (heard && heard.midi !== null) {
+          topTitle = midiToName(heard.midi);
+          if (typeof heard.cents === "number" && Number.isFinite(heard.cents)) {
+            subTitle = `${heard.cents >= 0 ? "+" : ""}${heard.cents}c`;
+          }
+        }
         columns.push({
           midis: [m],
           isInternal: !isSung,
+          topTitle,
+          subTitle,
+          titleColor: "#d97706",
+          subColor: "#d97706",
           noteColor: !isSung
             ? (isValidated ? "#64748b" : "#94a3b8")
             : (isValidated ? "#047857" : isCurrent ? "#b45309" : "#0f172a"),

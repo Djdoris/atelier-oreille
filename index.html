@@ -124,10 +124,10 @@
           <div class="space-y-2">
             <div class="flex items-center justify-between">
               <span class="w-10 h-10 rounded-xl badge-accent flex items-center justify-center text-xl font-bold">♫</span>
-              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano</span>
+              <span class="theme-card-alt px-2 py-0.5 rounded-full text-[10px] font-semibold text-muted">Piano / Voix</span>
             </div>
             <h2 class="font-display text-lg font-bold leading-snug">2. Progressions</h2>
-            <p class="text-xs sm:text-sm text-muted leading-snug">Aléatoires ou issues du répertoire, transposées dans les 24 tons.</p>
+            <p class="text-xs sm:text-sm text-muted leading-snug">Aléatoires, répertoire ou marches — au piano ou chantées verticalement.</p>
           </div>
           <span class="text-xs font-semibold" style="color: var(--accent);">Ouvrir →</span>
         </button>
@@ -392,14 +392,32 @@
       <!-- Paramètres 2 : Progressions -->
       <div id="settings-progression" class="ex-settings-pane hidden space-y-4">
         <div class="space-y-1.5">
-          <label class="text-xs font-semibold uppercase tracking-wider text-muted">Source</label>
-          <select id="progSourceSelect" class="input-theme w-full rounded-xl px-3 py-2.5 text-sm font-medium">
-            <option value="random" selected>Génération aléatoire (2 à 10 accords)</option>
-            <option value="custom">Répertoire musical (transposé)</option>
-            <option value="marches">Marches harmoniques (transposées)</option>
+          <label class="text-xs font-semibold uppercase tracking-wider text-muted">Mode de réponse</label>
+          <select id="progSubmodeSelect" class="input-theme w-full rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="piano" selected>1. Écoute → Piano</option>
+            <option value="voice">2. Audition intérieure → Voix (arpèges verticaux)</option>
           </select>
         </div>
-        <div id="progRandomOptions" class="space-y-4">
+        <div id="progVoiceOptions" class="hidden space-y-2.5 theme-card-alt rounded-2xl p-3">
+          <label class="flex flex-col gap-1 text-xs font-semibold text-muted">Ordre de chant de chaque accord
+            <select id="progVoiceOrderSelect" class="input-theme rounded-xl px-2.5 py-2 text-sm font-normal">
+              <option value="asc" selected>Ascendant (basse → soprano)</option>
+              <option value="desc">Descendant (soprano → basse)</option>
+            </select>
+          </label>
+          <p class="text-[11px] text-muted leading-snug">
+            Seule la basse de départ est donnée. Chantez toutes les voix de chaque accord (octaves et unissons inclus) sans accompagnement ; la progression entière est jouée une fois validée.
+          </p>
+        </div>
+        <div class="space-y-1.5">
+          <label class="text-xs font-semibold uppercase tracking-wider text-muted">Source</label>
+          <select id="progSourceSelect" class="input-theme w-full rounded-xl px-3 py-2.5 text-sm font-medium">
+            <option value="custom" selected>Répertoire musical (transposé)</option>
+            <option value="marches">Marches harmoniques (transposées)</option>
+            <option value="random">Génération aléatoire (2 à 10 accords)</option>
+          </select>
+        </div>
+        <div id="progRandomOptions" class="hidden space-y-4">
           <label class="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-muted">Nombre d'accords
             <select id="progLengthSelect" class="input-theme rounded-xl px-3 py-2 text-sm font-normal">
               <option value="2">2 accords</option><option value="3">3 accords</option><option value="4" selected>4 accords</option>
@@ -424,7 +442,7 @@
             <div id="progQualityGrid" class="grid grid-cols-2 gap-2"></div>
           </div>
         </div>
-        <div id="progCustomOptions" class="hidden space-y-3">
+        <div id="progCustomOptions" class="space-y-3">
           <button id="btnOpenRepBrowserFromDrawer" type="button" class="btn-accent w-full py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer">
             🎼 Ouvrir le catalogue visuel sur portée
           </button>
@@ -798,6 +816,9 @@
         </label>
         <button id="calibrateSilenceBtn" type="button" disabled class="btn-soft w-full py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-45">
           Calibrer le silence ambiant (1 s)
+        </button>
+        <button id="resetAudioMicBtn" type="button" class="btn-soft w-full py-2.5 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer disabled:opacity-45">
+          ↻ Réinitialiser l'audio &amp; le micro
         </button>
         <div class="theme-card-alt rounded-xl p-3 space-y-1.5">
           <div class="text-[11px] font-semibold uppercase tracking-wider text-muted">Diagnostic micro en direct</div>

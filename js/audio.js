@@ -4,6 +4,8 @@
 let currentView = "home";
 let activeKeyObj = ALL_KEYS[0];
 let intervalSubmode = "piano";
+let progSubmode = "piano";
+let progPlayHighlightIdx = -1;
 let sightWithLyrics = false;
 
 let singleChordTask = null;
@@ -121,6 +123,14 @@ let pendingAutoNextTimer = null;
 let pendingErrorReplayTimer = null;
 let monitorRafId = null;
 let lastLiveTs = 0;
+
+let audioNeedsGestureWake = false;
+let ensureAudioInFlight = null;
+let micNeedsAutoResume = false;
+let micMuteGraceTimer = null;
+let lastMicHealthCheckTs = 0;
+let lastGestureWakeTs = 0;
+let isResettingAudioMic = false;
 
 /* --- Utilitaires généraux --- */
 function escapeHtml(str) {
@@ -334,55 +344,208 @@ function connectWithPianoPan(node, midi) {
   }
 }
 
-async function ensureAudioContext() {
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) return false;
-  if (!audioCtx) {
-    audioCtx = new AudioCtx();
-    pianoDryBus = audioCtx.createGain();
-    pianoDryBus.gain.setValueAtTime(1.0, audioCtx.currentTime);
+/**
+ * Construit le bus de sortie (sec + réverbération + compresseur) sur un AudioContext donné
+ * et branche la surveillance des interruptions système (iPadOS / Safari).
+ */
+function buildAudioGraph(ctx) {
+  pianoDryBus = ctx.createGain();
+  pianoDryBus.gain.setValueAtTime(1.0, ctx.currentTime);
 
-    pianoReverbSend = audioCtx.createGain();
-    pianoReverbSend.gain.setValueAtTime(1.0, audioCtx.currentTime);
+  pianoReverbSend = ctx.createGain();
+  pianoReverbSend.gain.setValueAtTime(1.0, ctx.currentTime);
 
-    pianoReverbNode = audioCtx.createConvolver();
-    pianoReverbNode.buffer = createConcertHallImpulse(audioCtx, 1.35, 3.4);
+  pianoReverbNode = ctx.createConvolver();
+  pianoReverbNode.buffer = createConcertHallImpulse(ctx, 1.35, 3.4);
 
-    pianoReverbWet = audioCtx.createGain();
-    const revVal = Number(document.getElementById("revRange")?.value);
-    pianoReverbWet.gain.setValueAtTime(Number.isFinite(revVal) ? revVal : 0.15, audioCtx.currentTime);
+  pianoReverbWet = ctx.createGain();
+  const revVal = Number(document.getElementById("revRange")?.value);
+  pianoReverbWet.gain.setValueAtTime(Number.isFinite(revVal) ? revVal : 0.15, ctx.currentTime);
 
-    masterGainNode = audioCtx.createGain();
-    const volVal = Number(document.getElementById("volRange")?.value) || 1.35;
-    masterGainNode.gain.setValueAtTime(volVal, audioCtx.currentTime);
+  masterGainNode = ctx.createGain();
+  const volVal = Number(document.getElementById("volRange")?.value) || 1.35;
+  masterGainNode.gain.setValueAtTime(volVal, ctx.currentTime);
 
-    compressorNode = audioCtx.createDynamicsCompressor();
-    compressorNode.threshold.setValueAtTime(-10, audioCtx.currentTime);
-    compressorNode.knee.setValueAtTime(12, audioCtx.currentTime);
-    compressorNode.ratio.setValueAtTime(4, audioCtx.currentTime);
-    compressorNode.attack.setValueAtTime(0.005, audioCtx.currentTime);
-    compressorNode.release.setValueAtTime(0.18, audioCtx.currentTime);
+  compressorNode = ctx.createDynamicsCompressor();
+  compressorNode.threshold.setValueAtTime(-10, ctx.currentTime);
+  compressorNode.knee.setValueAtTime(12, ctx.currentTime);
+  compressorNode.ratio.setValueAtTime(4, ctx.currentTime);
+  compressorNode.attack.setValueAtTime(0.005, ctx.currentTime);
+  compressorNode.release.setValueAtTime(0.18, ctx.currentTime);
 
-    hammerNoiseBuffer = createHammerBuffer(audioCtx, 0.015);
+  hammerNoiseBuffer = createHammerBuffer(ctx, 0.015);
 
-    pianoDryBus.connect(masterGainNode);
-    pianoReverbSend.connect(pianoReverbNode);
-    pianoReverbNode.connect(pianoReverbWet);
-    pianoReverbWet.connect(masterGainNode);
-    masterGainNode.connect(compressorNode);
-    compressorNode.connect(audioCtx.destination);
-  }
+  pianoDryBus.connect(masterGainNode);
+  pianoReverbSend.connect(pianoReverbNode);
+  pianoReverbNode.connect(pianoReverbWet);
+  pianoReverbWet.connect(masterGainNode);
+  masterGainNode.connect(compressorNode);
+  compressorNode.connect(ctx.destination);
 
-  if (audioCtx.state === "suspended" || audioCtx.state === "interrupted") {
-    try {
-      await audioCtx.resume();
-    } catch (_) {
-      return false;
+  ctx.onstatechange = () => handleAudioContextStateChange(ctx);
+}
+
+function handleAudioContextStateChange(ctx) {
+  if (ctx !== audioCtx) return;
+  if (ctx.state === "running") {
+    audioNeedsGestureWake = false;
+  } else if (ctx.state === "suspended" || ctx.state === "interrupted" || ctx.state === "closed") {
+    audioNeedsGestureWake = true;
+    if (isMicReady && !isMicStreamAlive()) {
+      handleMicTrackInterrupted("ctx_interrupted");
     }
   }
+}
 
-  preloadInstrumentSamples(getSelectedInstrument());
-  return true;
+/**
+ * Encadre audioCtx.resume() par un délai maximal (500 ms par défaut) afin qu'une
+ * promesse bloquée sur Safari iPadOS ne gèle jamais l'application.
+ */
+async function resumeAudioContextWithTimeout(ctx, timeoutMs = 500) {
+  if (!ctx) return false;
+  if (ctx.state === "running") return true;
+  if (ctx.state === "closed") return false;
+  let timerId = null;
+  try {
+    await Promise.race([
+      ctx.resume(),
+      new Promise(resolve => {
+        timerId = setTimeout(resolve, timeoutMs);
+      })
+    ]);
+  } catch (_) {
+    // Échec géré ci-dessous via l'état réel du contexte
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+  return ctx.state === "running";
+}
+
+/**
+ * Recrée proprement l'AudioContext à la volée lorsqu'il reste coincé en
+ * "interrupted" ou "closed" après une veille système ou un changement de route audio.
+ */
+async function recreateAudioContext() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return false;
+
+  const hadLiveMic = isMicReady && isMicStreamAlive();
+  const oldCtx = audioCtx;
+
+  disconnectMicNodesOnly();
+  if (oldCtx) {
+    oldCtx.onstatechange = null;
+    try {
+      if (oldCtx.state !== "closed") await oldCtx.close();
+    } catch (_) {}
+  }
+
+  audioCtx = new AudioCtx();
+  buildAudioGraph(audioCtx);
+
+  // Permet de relancer le chargement des banques si aucun échantillon n'était encore en mémoire
+  Object.values(INSTRUMENT_BANKS).forEach(bank => {
+    if (bank.buffers.size === 0) bank.loadingStarted = false;
+  });
+
+  const running = await resumeAudioContextWithTimeout(audioCtx, 500);
+
+  if (hadLiveMic) {
+    const reconnected = connectMicNodesToAudioCtx();
+    if (!reconnected) {
+      teardownMicrophone("veille", true);
+    }
+  } else if (isMicReady) {
+    teardownMicrophone("veille", true);
+  }
+
+  return running;
+}
+
+async function ensureAudioContext(options = {}) {
+  const { fromUserGesture = false, allowRecreate = true } = options || {};
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return false;
+
+  if (audioCtx && audioCtx.state === "running") {
+    audioNeedsGestureWake = false;
+    preloadInstrumentSamples(getSelectedInstrument());
+    return true;
+  }
+
+  if (ensureAudioInFlight) {
+    return await ensureAudioInFlight;
+  }
+
+  ensureAudioInFlight = (async () => {
+    try {
+      if (!audioCtx || audioCtx.state === "closed") {
+        audioCtx = new AudioCtx();
+        buildAudioGraph(audioCtx);
+      }
+
+      let running = await resumeAudioContextWithTimeout(audioCtx, 500);
+      if (!running && allowRecreate && (fromUserGesture || audioCtx.state === "interrupted" || audioCtx.state === "closed")) {
+        running = await recreateAudioContext();
+      }
+
+      if (!running) {
+        audioNeedsGestureWake = true;
+        return false;
+      }
+
+      audioNeedsGestureWake = false;
+      preloadInstrumentSamples(getSelectedInstrument());
+      return true;
+    } catch (_) {
+      audioNeedsGestureWake = true;
+      return false;
+    }
+  })().finally(() => {
+    ensureAudioInFlight = null;
+  });
+
+  return await ensureAudioInFlight;
+}
+
+function viewUsesMicrophone(viewId) {
+  return Boolean(viewId && viewId !== "home" && viewId !== "faults");
+}
+
+/**
+ * Réveille immédiatement l'AudioContext (et relance le micro si l'atelier courant l'utilise)
+ * dès le premier geste utilisateur après une mise en veille ou une interruption système.
+ */
+function wakeAudioAndMicOnGesture(e) {
+  const needsAudioWake = Boolean(audioNeedsGestureWake || (audioCtx && audioCtx.state !== "running"));
+  const needsMicWake = Boolean(micNeedsAutoResume && !isMicReady && !isMicActivating && viewUsesMicrophone(currentView));
+  if (!needsAudioWake && !needsMicWake) return;
+
+  const now = performance.now();
+  if (now - lastGestureWakeTs < 250) return;
+  lastGestureWakeTs = now;
+
+  // Appel synchrone indispensable sur Safari iPadOS dans le gestionnaire de geste
+  if (audioCtx && (audioCtx.state === "suspended" || audioCtx.state === "interrupted")) {
+    try { audioCtx.resume(); } catch (_) {}
+  }
+
+  if (needsAudioWake) {
+    ensureAudioContext({ fromUserGesture: true });
+  }
+
+  if (needsMicWake) {
+    const clickedMicBtn = Boolean(e && e.target && typeof e.target.closest === "function" && e.target.closest("#navMicBtn"));
+    if (!clickedMicBtn) {
+      activateMicrophone(true);
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pointerdown", wakeAudioAndMicOnGesture, { capture: true, passive: true });
+  window.addEventListener("touchstart", wakeAudioAndMicOnGesture, { capture: true, passive: true });
+  window.addEventListener("keydown", wakeAudioAndMicOnGesture, { capture: true, passive: true });
 }
 
 /* --- Synthétiseurs de secours (pendant la 1re seconde de chargement ou hors-ligne sans cache) --- */
@@ -567,26 +730,39 @@ function playMetronomeClick(startTime, isDownbeat = false, level = 0.22) {
 }
 
 /* --- Capture microphone (iPadOS Safari) --- */
-async function activateMicrophone(silent = false) {
-  if (isMicReady || isMicActivating) return;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    if (!silent) showToast("Microphone indisponible sur ce navigateur.", "err");
-    return;
+/**
+ * Vérifie la santé réelle du flux micro : au moins une piste audio vivante, activée et non muette.
+ */
+function isMicStreamAlive() {
+  if (!micStream || typeof micStream.getAudioTracks !== "function") return false;
+  const tracks = micStream.getAudioTracks();
+  return tracks.some(t => t.readyState === "live" && t.enabled !== false && !t.muted);
+}
+
+function disconnectMicNodesOnly() {
+  if (monitorRafId) {
+    cancelAnimationFrame(monitorRafId);
+    monitorRafId = null;
   }
-  isMicActivating = true;
-  document.getElementById("navMicLabel").textContent = "Connexion micro...";
+  [micSourceNode, preampGainNode, analyserNode, silentSinkNode].forEach(node => {
+    if (node) {
+      try { node.disconnect(); } catch (_) {}
+    }
+  });
+  micSourceNode = null;
+  preampGainNode = null;
+  analyserNode = null;
+  silentSinkNode = null;
+}
 
+function connectMicNodesToAudioCtx() {
+  if (!audioCtx || !micStream || !isMicStreamAlive()) return false;
+  disconnectMicNodesOnly();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true }
-    });
-    micStream = stream;
-    const ok = await ensureAudioContext();
-    if (!ok) { isMicActivating = false; return; }
-
     micSourceNode = audioCtx.createMediaStreamSource(micStream);
     preampGainNode = audioCtx.createGain();
-    preampGainNode.gain.setValueAtTime(Number(document.getElementById("preampRange").value) || 8, audioCtx.currentTime);
+    const preampVal = Number(document.getElementById("preampRange")?.value) || 8;
+    preampGainNode.gain.setValueAtTime(preampVal, audioCtx.currentTime);
 
     analyserNode = audioCtx.createAnalyser();
     analyserNode.fftSize = 16384;
@@ -600,25 +776,274 @@ async function activateMicrophone(silent = false) {
     analyserNode.connect(silentSinkNode);
     silentSinkNode.connect(audioCtx.destination);
 
+    startRealtimeMonitor();
+    return true;
+  } catch (_) {
+    disconnectMicNodesOnly();
+    return false;
+  }
+}
+
+/**
+ * Nettoie proprement les nœuds et pistes micro (ex. après coupure par l'OS),
+ * repasse isMicReady à false et met à jour le voyant en ambre (« Micro en veille »).
+ */
+function teardownMicrophone(reason = "veille", markForAutoResume = false) {
+  if (micMuteGraceTimer) {
+    clearTimeout(micMuteGraceTimer);
+    micMuteGraceTimer = null;
+  }
+  disconnectMicNodesOnly();
+
+  if (micStream) {
+    try {
+      micStream.getTracks().forEach(t => {
+        t.onended = null;
+        t.onmute = null;
+        t.onunmute = null;
+        try { t.stop(); } catch (_) {}
+      });
+    } catch (_) {}
+    micStream = null;
+  }
+
+  isMicReady = false;
+  isMicActivating = false;
+  if (markForAutoResume) micNeedsAutoResume = true;
+  if (isCapturingLoop) abortCaptureFlag = true;
+
+  const dot = document.getElementById("navMicDot");
+  const lbl = document.getElementById("navMicLabel");
+  const miniBar = document.getElementById("navMicMiniBar");
+  const drawerBar = document.getElementById("drawerMeterFill");
+  const drawerRms = document.getElementById("drawerRmsText");
+  const calBtn = document.getElementById("calibrateSilenceBtn");
+
+  if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0";
+  if (lbl) lbl.textContent = reason === "veille" ? "Micro en veille" : "Micro prêt";
+  if (miniBar) miniBar.style.width = "0%";
+  if (drawerBar) drawerBar.style.width = "0%";
+  if (drawerRms) drawerRms.textContent = "Niveau : 0 %";
+  if (calBtn) calBtn.disabled = true;
+
+  if (typeof syncExerciseButtons === "function") syncExerciseButtons();
+}
+
+function handleMicTrackInterrupted() {
+  if (!isMicReady && !micStream) return;
+  teardownMicrophone("veille", true);
+  if (!isPlayingAudio) setListenState("idle", "Micro en veille");
+}
+
+function handleMicTrackMuted(track) {
+  if (!isMicReady || !micStream) return;
+  const dot = document.getElementById("navMicDot");
+  const lbl = document.getElementById("navMicLabel");
+  if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0";
+  if (lbl) lbl.textContent = "Micro en veille";
+
+  if (micMuteGraceTimer) clearTimeout(micMuteGraceTimer);
+  micMuteGraceTimer = setTimeout(() => {
+    micMuteGraceTimer = null;
+    if (isMicReady && (track.muted || !isMicStreamAlive())) {
+      handleMicTrackInterrupted();
+    }
+  }, 750);
+}
+
+function handleMicTrackUnmuted(track) {
+  if (micMuteGraceTimer) {
+    clearTimeout(micMuteGraceTimer);
+    micMuteGraceTimer = null;
+  }
+  if (!isMicReady || !micStream || track.readyState !== "live") return;
+  if (isMicStreamAlive()) {
+    const dot = document.getElementById("navMicDot");
+    const lbl = document.getElementById("navMicLabel");
+    if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0";
+    if (lbl) lbl.textContent = "Micro actif";
+  }
+}
+
+async function activateMicrophone(silent = false) {
+  if (isMicReady && isMicStreamAlive()) return true;
+  if (isMicReady && !isMicStreamAlive()) {
+    teardownMicrophone("veille", false);
+  }
+  if (isMicActivating) return false;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (!silent) showToast("Microphone indisponible sur ce navigateur.", "err");
+    return false;
+  }
+
+  isMicActivating = true;
+  const lbl = document.getElementById("navMicLabel");
+  if (lbl) lbl.textContent = "Connexion micro...";
+
+  let acquiredStream = null;
+  try {
+    acquiredStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true }
+    });
+    const ok = await ensureAudioContext({ fromUserGesture: !silent });
+    if (!ok) {
+      acquiredStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+      isMicActivating = false;
+      teardownMicrophone("veille", true);
+      if (!silent) showToast("Audio en veille : touchez l'écran pour réactiver.", "err");
+      return false;
+    }
+
+    micStream = acquiredStream;
+    micStream.getAudioTracks().forEach(track => {
+      track.onended = () => handleMicTrackInterrupted();
+      track.onmute = () => handleMicTrackMuted(track);
+      track.onunmute = () => handleMicTrackUnmuted(track);
+    });
+
+    const connected = connectMicNodesToAudioCtx();
+    if (!connected) {
+      teardownMicrophone("veille", true);
+      if (!silent) showToast("Impossible d'initialiser le flux micro.", "err");
+      return false;
+    }
+
     isMicReady = true;
     isMicActivating = false;
-    document.getElementById("navMicDot").className = "w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0";
-    document.getElementById("navMicLabel").textContent = "Micro actif";
-    document.getElementById("calibrateSilenceBtn").disabled = false;
-    syncExerciseButtons();
-    startRealtimeMonitor();
+    micNeedsAutoResume = false;
+
+    const dot = document.getElementById("navMicDot");
+    const calBtn = document.getElementById("calibrateSilenceBtn");
+    if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0";
+    if (lbl) lbl.textContent = "Micro actif";
+    if (calBtn) calBtn.disabled = false;
+    if (typeof syncExerciseButtons === "function") syncExerciseButtons();
     if (!silent) showToast("Microphone activé.", "ok");
+    return true;
   } catch (err) {
+    if (acquiredStream) {
+      acquiredStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+    }
     isMicActivating = false;
-    document.getElementById("navMicDot").className = "w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0";
-    document.getElementById("navMicLabel").textContent = "Micro refusé";
-    if (!silent) showToast(`Micro bloqué : ${err.name || err.message}`, "err");
+    const dot = document.getElementById("navMicDot");
+    if (silent && micNeedsAutoResume) {
+      if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0";
+      if (lbl) lbl.textContent = "Micro en veille";
+    } else {
+      if (dot) dot.className = "w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0";
+      if (lbl) lbl.textContent = "Micro refusé";
+      if (!silent) showToast(`Micro bloqué : ${err.name || err.message}`, "err");
+    }
+    if (typeof syncExerciseButtons === "function") syncExerciseButtons();
+    return false;
+  }
+}
+
+/**
+ * Vérifie et tente de rétablir l'audio et le microphone au retour au premier plan
+ * (sans afficher d'erreur bloquante si Safari exige un toucher utilisateur).
+ */
+async function recoverAudioAndMicOnResume() {
+  if (isResettingAudioMic) return;
+
+  if (isMicReady && !isMicStreamAlive()) {
+    teardownMicrophone("veille", true);
+  }
+
+  let audioOk = true;
+  if (audioCtx && audioCtx.state !== "running") {
+    audioNeedsGestureWake = true;
+    audioOk = await ensureAudioContext({ fromUserGesture: false, allowRecreate: false });
+  }
+
+  if (viewUsesMicrophone(currentView) && !isMicReady && !isMicActivating) {
+    micNeedsAutoResume = true;
+    if (audioOk) {
+      await activateMicrophone(true);
+    }
+  }
+
+  if (currentView !== "home" && !isPlayingAudio && !isCapturingLoop) {
+    if (!audioOk) {
+      setListenState("idle", "Audio en veille");
+    } else if (viewUsesMicrophone(currentView) && !isMicReady) {
+      setListenState("idle", "Micro en veille");
+    } else {
+      setListenState("idle", "Prêt");
+    }
+  }
+  if (typeof syncExerciseButtons === "function") syncExerciseButtons();
+}
+
+/**
+ * Bouton de secours : recrée un AudioContext et un flux microphone entièrement neufs
+ * sans perdre les scores ni recharger la page (utile après changement Bluetooth ou veille iPadOS).
+ */
+async function resetAudioAndMicrophone() {
+  if (isResettingAudioMic) return;
+  isResettingAudioMic = true;
+
+  const btn = document.getElementById("resetAudioMicBtn");
+  const prevLabel = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Réinitialisation en cours...";
+  }
+
+  try {
+    if (typeof clearAllTimers === "function") clearAllTimers();
+    playbackSessionToken += 1;
+    abortCaptureFlag = true;
+    isPlayingAudio = false;
+    isPlaybackLocked = false;
+    isCapturingLoop = false;
+    isCalibrating = false;
+    if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
+
+    const shouldReactivateMic = isMicReady || micNeedsAutoResume || viewUsesMicrophone(currentView);
+    teardownMicrophone("reset", false);
+
+    const audioOk = await recreateAudioContext();
+    if (audioOk) {
+      audioNeedsGestureWake = false;
+      preloadInstrumentSamples(getSelectedInstrument());
+      if (typeof updateAudioSlidersUI === "function") updateAudioSlidersUI();
+    } else {
+      audioNeedsGestureWake = true;
+    }
+
+    let micOk = false;
+    if (audioOk && shouldReactivateMic) {
+      micOk = await activateMicrophone(true);
+    }
+
+    if (currentView !== "home") {
+      setListenState("idle", audioOk ? "Prêt" : "Audio en veille");
+    }
+    if (typeof syncExerciseButtons === "function") syncExerciseButtons();
+
+    if (audioOk && (!shouldReactivateMic || micOk)) {
+      showToast(shouldReactivateMic ? "Audio et microphone réinitialisés." : "Moteur audio réinitialisé.", "ok");
+    } else if (audioOk && shouldReactivateMic && !micOk) {
+      showToast("Audio réinitialisé, mais le micro n'a pas pu être relancé.", "err");
+    } else {
+      showToast("Impossible de réveiller l'audio. Vérifiez le volume ou relancez Safari.", "err");
+    }
+  } catch (err) {
+    showToast(`Erreur de réinitialisation : ${err.message || "inconnue"}`, "err");
+  } finally {
+    isResettingAudioMic = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevLabel || "↻ Réinitialiser l'audio & le micro";
+    }
   }
 }
 
 async function calibrateSilence() {
-  if (!isMicReady || !analyserNode || isCalibrating) return;
-  await ensureAudioContext();
+  if (!isMicReady || !isMicStreamAlive() || !analyserNode || isCalibrating) return;
+  const ok = await ensureAudioContext({ fromUserGesture: true });
+  if (!ok) return;
   isCalibrating = true;
   syncExerciseButtons();
   showToast("Calibrage du silence (1 s)...", "info");
@@ -647,26 +1072,43 @@ async function calibrateSilence() {
 
 function startRealtimeMonitor() {
   if (monitorRafId) cancelAnimationFrame(monitorRafId);
+  if (!analyserNode) return;
   const td = new Float32Array(analyserNode.fftSize);
+  lastMicHealthCheckTs = performance.now();
 
   function tick(ts) {
     if (!isMicReady || !analyserNode) return;
+
+    // Filet de sécurité : détecte une piste micro terminée même si l'OS n'a pas émis onended
+    if (ts - lastMicHealthCheckTs >= 900) {
+      lastMicHealthCheckTs = ts;
+      if (!isMicStreamAlive()) {
+        handleMicTrackInterrupted();
+        return;
+      }
+    }
+
     analyserNode.getFloatTimeDomainData(td);
     const rms = computeRms(td);
     const pct = rmsToPct(rms);
 
-    document.getElementById("navMicMiniBar").style.width = `${pct}%`;
-    document.getElementById("drawerMeterFill").style.width = `${pct}%`;
-    document.getElementById("drawerRmsText").textContent = `Niveau : ${pct} %`;
+    const miniBar = document.getElementById("navMicMiniBar");
+    const drawerBar = document.getElementById("drawerMeterFill");
+    const drawerRms = document.getElementById("drawerRmsText");
+    if (miniBar) miniBar.style.width = `${pct}%`;
+    if (drawerBar) drawerBar.style.width = `${pct}%`;
+    if (drawerRms) drawerRms.textContent = `Niveau : ${pct} %`;
 
     if (ts - lastLiveTs >= 95 && !isPlayingAudio) {
       lastLiveTs = ts;
       const sp = analyzeChordFromPowerSpectrum();
       const diag = document.getElementById("liveDiagnosticText");
-      if (sp.activeNotes.length) {
-        diag.textContent = `Basse : ${sp.bassMidi !== null ? midiToName(sp.bassMidi) : "—"} | Notes : ${sp.activeNotes.join(" · ")}`;
-      } else {
-        diag.textContent = "En attente du signal micro...";
+      if (diag) {
+        if (sp.activeNotes.length) {
+          diag.textContent = `Basse : ${sp.bassMidi !== null ? midiToName(sp.bassMidi) : "—"} | Notes : ${sp.activeNotes.join(" · ")}`;
+        } else {
+          diag.textContent = "En attente du signal micro...";
+        }
       }
     }
     monitorRafId = requestAnimationFrame(tick);

@@ -80,8 +80,10 @@ function parseVoiceLockedChord(chordStr, contextLabel) {
     prevMidi = midi;
   }
 
-  const uniqueSorted = Array.from(new Set(midis)).sort((a, b) => a - b);
-  return { error: null, midis: uniqueSorted, pcSpelling };
+  // Conserve toutes les voix (y compris unissons et octaves) pour le mode vocal vertical
+  const voiceMidis = [...midis].sort((a, b) => a - b);
+  const uniqueSorted = Array.from(new Set(voiceMidis));
+  return { error: null, midis: uniqueSorted, voiceMidis, pcSpelling };
 }
 
 /**
@@ -357,6 +359,7 @@ function buildValidatedRepertoire(rawEntries, idPrefix = "rep", logLabel = "Rép
     }
 
     const parsedChords = [];
+    const parsedVoiceChords = [];
     const parsedSpellings = [];
     let hasChordErr = false;
     for (let cIdx = 0; cIdx < chordParts.length; cIdx++) {
@@ -367,6 +370,7 @@ function buildValidatedRepertoire(rawEntries, idPrefix = "rep", logLabel = "Rép
         break;
       }
       parsedChords.push(res.midis);
+      parsedVoiceChords.push(res.voiceMidis || res.midis);
       parsedSpellings.push(res.pcSpelling);
     }
     if (hasChordErr) return;
@@ -390,6 +394,7 @@ function buildValidatedRepertoire(rawEntries, idPrefix = "rep", logLabel = "Rép
       refTonicPc: keySpec.tonicPc,
       refKeyObj: keySpec.keyObj,
       voicings: parsedChords,
+      voiceVoicings: parsedVoiceChords,
       spellings: parsedSpellings
     });
   });
@@ -607,9 +612,24 @@ function generateProgressionExercise(forcedProg = null) {
   const source = forcedProg
     ? (forcedProg.category === "march" ? "marches" : "custom")
     : document.getElementById("progSourceSelect").value;
+  const voiceOrder = document.getElementById("progVoiceOrderSelect")?.value === "desc" ? "desc" : "asc";
   progTasks = [];
   progStep = 0;
+  progPlayHighlightIdx = -1;
   currentRepertoireProg = null;
+
+  const attachVoiceFields = (item, rawVoiceNotes) => {
+    const voiceNotes = Array.isArray(rawVoiceNotes) && rawVoiceNotes.length ? [...rawVoiceNotes] : [...item.notes];
+    const singOrder = voiceOrder === "desc" ? [...voiceNotes].reverse() : [...voiceNotes];
+    return {
+      ...item,
+      voiceNotes,
+      singOrder,
+      voiceOrder,
+      voiceIdx: 0,
+      validatedVoiceIndices: new Set()
+    };
+  };
 
   if (source === "custom" || source === "marches") {
     const chosen = forcedProg || (() => {
@@ -645,11 +665,13 @@ function generateProgressionExercise(forcedProg = null) {
 
       progTasks = chosen.voicings.map((rawMidis, idx) => {
         const notes = rawMidis.map(m => m + shift);
+        const rawVoices = (chosen.voiceVoicings && chosen.voiceVoicings[idx]) ? chosen.voiceVoicings[idx] : rawMidis;
+        const voiceNotes = rawVoices.map(m => m + shift);
         const info = identifyChordFromMidis(notes, activeKeyObj);
         const exactSpelling = chosen.spellings && chosen.spellings[idx]
           ? transposePcSpelling(chosen.spellings[idx], rawMidis, shift, chosen.refKeyObj, activeKeyObj)
           : null;
-        return {
+        return attachVoiceFields({
           index: idx,
           degree: `#${idx + 1}`,
           rootPc: info.rootPc,
@@ -663,7 +685,7 @@ function generateProgressionExercise(forcedProg = null) {
           status: "pending",
           validatedNotes: null,
           lastAttempt: null
-        };
+        }, voiceNotes);
       });
       return;
     }
@@ -681,7 +703,7 @@ function generateProgressionExercise(forcedProg = null) {
       const sig = `${cand.rootPc}_${cand.qualityId}_${cand.inversion}`;
       if (sig !== prevSig) { prevSig = sig; break; }
     }
-    progTasks.push(cand);
+    progTasks.push(attachVoiceFields(cand, cand.notes));
   }
 }
 
@@ -849,6 +871,7 @@ function generateSightSingingExercise() {
 
     events.forEach(ev => {
       ev.evalState = "pending";
+      ev.heardInfo = null;
       if (ev.isRest) {
         ev.midi = null;
         ev.lyric = null;
@@ -902,7 +925,8 @@ function generateSightSingingExercise() {
     singMask,
     currentIdx: 0,
     status: "pending",
-    validatedMask: notes.map(() => false)
+    validatedMask: notes.map(() => false),
+    lastHeardByIdx: {}
   };
 }
 
@@ -1067,8 +1091,15 @@ async function playExerciseAudio(onlyCurrentStep = false, faultPlayCorrect = fal
     await new Promise(r => setTimeout(r, 80));
   }
 
-  const ok = await ensureAudioContext();
-  if (!ok || myToken !== playbackSessionToken) return;
+  const ok = await ensureAudioContext({ fromUserGesture: true });
+  if (!ok || myToken !== playbackSessionToken) {
+    if (!ok) {
+      setListenState("idle", "Audio en veille");
+      setFeedback("L'audio est en veille : touchez l'écran ou cliquez sur <strong>↻ Réécouter</strong>.", "warn");
+      syncExerciseButtons();
+    }
+    return;
+  }
 
   isPlayingAudio = true;
   isPlaybackLocked = true;
@@ -1086,16 +1117,46 @@ async function playExerciseAudio(onlyCurrentStep = false, faultPlayCorrect = fal
     playPianoChordVoiced(singleChordTask.notes, now, dur);
     audioDurationSec = dur + 0.12;
   } else if (currentView === "progression" && progTasks.length) {
-    const dur = 1.55;
-    const gap = 0.24;
-    if (onlyCurrentStep && progStep < progTasks.length) {
-      setFeedback(`Réécoute de l'accord <strong>${progStep + 1} / ${progTasks.length}</strong>...`, "warn");
-      playPianoChordVoiced(progTasks[progStep].notes, now, dur);
-      audioDurationSec = dur + 0.12;
+    if (progSubmode === "voice") {
+      if (progStep >= progTasks.length) {
+        // Progression entièrement chantée : écoute globale avec suivi visuel sur chaque accord
+        const dur = 1.50;
+        const gap = 0.22;
+        setFeedback(`Bravo ! Écoute de la progression complète (${progTasks.length} accords en <strong>${escapeHtml(activeKeyObj.label)}</strong>)...`, "ok");
+        progTasks.forEach((ch, idx) => {
+          const t = now + idx * (dur + gap);
+          playPianoChordVoiced(ch.notes, t, dur);
+          setTimeout(() => {
+            if (myToken === playbackSessionToken && currentView === "progression" && progSubmode === "voice") {
+              progPlayHighlightIdx = idx;
+              if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(idx);
+            }
+          }, Math.max(0, Math.round((t - audioCtx.currentTime) * 1000)));
+        });
+        audioDurationSec = progTasks.length * (dur + gap) + 0.14;
+      } else {
+        // Audition intérieure : seule la basse de départ est jouée (jamais la progression à l'avance)
+        const refMidi = progTasks[0].notes[0];
+        const ordTxt = progTasks[0].voiceOrder === "desc" ? "du soprano vers la basse" : "de la basse vers le soprano";
+        setFeedback(
+          `Note de départ : <strong>${midiToName(refMidi)}</strong> (${escapeHtml(activeKeyObj.label)}). Chantez chaque accord verticalement (${ordTxt}, doublures incluses) sans accompagnement.`,
+          "warn"
+        );
+        playPianoNote(refMidi, now, 1.25, 0.86);
+        audioDurationSec = 1.35;
+      }
     } else {
-      setFeedback(`Écoute de la progression (${progTasks.length} accords en <strong>${escapeHtml(activeKeyObj.label)}</strong>)...`, "warn");
-      progTasks.forEach((ch, idx) => playPianoChordVoiced(ch.notes, now + idx * (dur + gap), dur));
-      audioDurationSec = progTasks.length * (dur + gap) + 0.12;
+      const dur = 1.55;
+      const gap = 0.24;
+      if (onlyCurrentStep && progStep < progTasks.length) {
+        setFeedback(`Réécoute de l'accord <strong>${progStep + 1} / ${progTasks.length}</strong>...`, "warn");
+        playPianoChordVoiced(progTasks[progStep].notes, now, dur);
+        audioDurationSec = dur + 0.12;
+      } else {
+        setFeedback(`Écoute de la progression (${progTasks.length} accords en <strong>${escapeHtml(activeKeyObj.label)}</strong>)...`, "warn");
+        progTasks.forEach((ch, idx) => playPianoChordVoiced(ch.notes, now + idx * (dur + gap), dur));
+        audioDurationSec = progTasks.length * (dur + gap) + 0.12;
+      }
     }
   } else if (currentView === "melody" && melodyTask) {
     const bpm = Number(document.getElementById("melodyTempoRange").value) || 84;
@@ -1184,6 +1245,11 @@ async function playExerciseAudio(onlyCurrentStep = false, faultPlayCorrect = fal
   if (currentView === "faults" && faultTask) {
     faultTask.playHighlightIdx = -1;
     renderMainStaff();
+  }
+  if (currentView === "progression" && progSubmode === "voice" && progPlayHighlightIdx !== -1) {
+    progPlayHighlightIdx = -1;
+    if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
+    setFeedback(`Progression chantée et écoutée (${escapeHtml(progMetaLabel)}). Cliquez sur <strong>↻ Écouter la progression</strong> ou <strong>▶ Nouveau</strong>.`, "ok");
   }
 
   isPlayingAudio = false;
@@ -1355,7 +1421,10 @@ async function startExerciseCapture(isAuto = false) {
   const isRhythmicSight = currentView === "sight_singing" && sightTask && sightTask.rhythmMode === "imposed";
   if (!isMicReady || !analyserNode || isCapturingLoop || isPlayingAudio || isCalibrating || (!hasPendingWork() && !isRhythmicSight)) return;
   if (currentView === "single_chord") await captureChordExercise(singleChordTask, isAuto, "single_chord");
-  else if (currentView === "progression") await captureChordExercise(progTasks[progStep], isAuto, "progression");
+  else if (currentView === "progression") {
+    if (progSubmode === "voice") await captureProgressionVoiceExercise(isAuto);
+    else await captureChordExercise(progTasks[progStep], isAuto, "progression");
+  }
   else if (currentView === "melody") await captureMelodyExercise(isAuto);
   else if (currentView === "interval") await captureIntervalExercise(isAuto);
   else if (currentView === "sight_singing") await captureSightSingingExercise(isAuto);
@@ -1540,6 +1609,176 @@ async function captureChordExercise(targetChord, isAuto, mode) {
       const missTxt = missingPcs.length ? ` · ${missingPcs.length} note(s) non captée(s)` : "";
       scheduleAutoErrorReplay(`Accord non validé (capté : <strong>${escapeHtml(targetChord.lastAttempt.chordName)}</strong>, basse <strong>${midiToName(detectedBassMidi)}</strong>${missTxt}${extraTxt}).`, true);
     }
+  }
+}
+
+/**
+ * Capture vocale verticale d'une progression complète en audition intérieure :
+ * - aucune écoute préalable des accords, aucun accord joué entre deux étapes ;
+ * - toutes les voix sont chantées dans l'ordre (octaves et unissons répétés) ;
+ * - validation rapide et fiable harmonisée avec Arpèges chantés (0 ms de pause aveugle,
+ *   analyse à 16 ms, validation adaptative, filtre anti-glissando, décroissance douce sur
+ *   consonnes, 1 seul rendu SVG par transition) ;
+ * - réarticulation exigée en cas de même classe de hauteur consécutive (octave, unisson ou note commune) ;
+ * - écoute automatique de toute la progression une fois entièrement validée.
+ */
+async function captureProgressionVoiceExercise(isAuto) {
+  if (!progTasks.length || progStep >= progTasks.length) return;
+  await ensureAudioContext();
+  isCapturingLoop = true;
+  abortCaptureFlag = false;
+  syncExerciseButtons();
+
+  await waitForQuietBarrier(800);
+  if (abortCaptureFlag || isPlaybackLocked) {
+    isCapturingLoop = false;
+    syncExerciseButtons();
+    return;
+  }
+
+  const tolCents = Number(document.getElementById("vocalTolRange").value) || 70;
+  const holdBar = document.getElementById("vocalHoldBar");
+  const liveNoteEl = document.getElementById("vocalLiveNote");
+  const centsEl = document.getElementById("vocalCentsReadout");
+  const HOLD_TARGET_MS = 130;
+  const MAX_GLISS_STEP_SEMI = 0.35;
+
+  let lastValidatedPc = null;
+  let lastValidatedVocalMidi = null;
+
+  while (progStep < progTasks.length) {
+    if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+    const ch = progTasks[progStep];
+    const singOrder = Array.isArray(ch.singOrder) && ch.singOrder.length ? ch.singOrder : ch.notes;
+    if (typeof ch.voiceIdx !== "number") ch.voiceIdx = 0;
+    if (!(ch.validatedVoiceIndices instanceof Set)) ch.validatedVoiceIndices = new Set();
+
+    const totalVoices = singOrder.length;
+
+    while (ch.voiceIdx < totalVoices) {
+      if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+      const vIdx = ch.voiceIdx;
+      const targetMidi = singOrder[vIdx];
+      const targetPc = ((targetMidi % 12) + 12) % 12;
+      const prevInChord = vIdx > 0 ? singOrder[vIdx - 1] : null;
+      const isExactUnison = prevInChord !== null && prevInChord === targetMidi;
+      const samePcAsPrev = lastValidatedPc !== null && lastValidatedPc === targetPc;
+
+      const posLabel = ch.voiceOrder === "desc"
+        ? (vIdx === 0 ? "le soprano" : vIdx === totalVoices - 1 ? "la basse" : `la voix #${vIdx + 1} (en descendant)`)
+        : (vIdx === 0 ? "la basse" : vIdx === totalVoices - 1 ? "le soprano" : `la voix #${vIdx + 1} (en montant)`);
+      const repeatHint = isExactUnison
+        ? " — <strong>unisson : répétez la note</strong>"
+        : samePcAsPrev
+        ? " — <strong>répétez / réarticulez (octave ou note commune)</strong>"
+        : "";
+
+      setListenState("listen", `Acc. ${progStep + 1}/${progTasks.length} · ${vIdx + 1}/${totalVoices}`);
+      setFeedback(
+        `${isAuto && progStep === 0 && vIdx === 0 ? "Écoute auto — " : ""}Accord <strong>#${progStep + 1} / ${progTasks.length}</strong> : chantez <strong>${posLabel}</strong> (${vIdx + 1}/${totalVoices})${repeatHint}.`,
+        "warn"
+      );
+      if (holdBar) holdBar.style.width = "0%";
+      renderMainStaff();
+
+      // Garde-fou anti-double-déclenchement sur octave, unisson ou note commune entre deux accords
+      if (samePcAsPrev) {
+        let breakMs = 0;
+        let lastSepT = performance.now();
+        while (true) {
+          if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+          const nowT = performance.now();
+          const dt = Math.min(48, Math.max(0, nowT - lastSepT));
+          lastSepT = nowT;
+          const v = detectVocalPitch();
+          if (v) {
+            if (liveNoteEl) liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
+            if (centsEl) centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
+            const jumpedOctave = !isExactUnison && lastValidatedVocalMidi !== null && Math.abs(v.nearestMidi - lastValidatedVocalMidi) >= 7 && v.pc === targetPc;
+            if (jumpedOctave) break;
+            if (v.pc !== targetPc) breakMs += dt;
+            else breakMs = 0;
+          } else {
+            breakMs += dt;
+          }
+          if (breakMs >= 45) break;
+          await new Promise(r => setTimeout(r, 16));
+        }
+      }
+
+      let holdMs = 0;
+      let lastT = performance.now();
+      let validatedVoice = false;
+      let matchedVocalMidi = null;
+      let prevMidiFloat = null;
+      let unvoicedMs = 0;
+
+      while (!validatedVoice) {
+        if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+        const nowT = performance.now();
+        const dt = Math.min(48, Math.max(0, nowT - lastT));
+        lastT = nowT;
+
+        const v = detectVocalPitch();
+        if (v) {
+          unvoicedMs = 0;
+          if (liveNoteEl) liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
+          if (centsEl) centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
+
+          const isStablePitch = prevMidiFloat !== null && Math.abs(v.midiFloat - prevMidiFloat) <= MAX_GLISS_STEP_SEMI;
+          prevMidiFloat = v.midiFloat;
+
+          if (v.pc === targetPc && Math.abs(v.cents) <= tolCents) {
+            if (isStablePitch) {
+              const isClean = Math.abs(v.cents) <= 35 && v.corr >= 0.72;
+              const rate = isClean ? 1.25 : 0.75;
+              holdMs = Math.min(HOLD_TARGET_MS, holdMs + dt * rate);
+              matchedVocalMidi = v.nearestMidi;
+            }
+          } else {
+            const decayRate = isStablePitch ? 1.4 : 0.45;
+            holdMs = Math.max(0, holdMs - dt * decayRate);
+          }
+        } else {
+          prevMidiFloat = null;
+          unvoicedMs += dt;
+          const decayRate = unvoicedMs <= 45 ? 0.12 : 0.55;
+          holdMs = Math.max(0, holdMs - dt * decayRate);
+        }
+        if (holdBar) holdBar.style.width = `${Math.round((holdMs / HOLD_TARGET_MS) * 100)}%`;
+
+        if (holdMs >= HOLD_TARGET_MS) validatedVoice = true;
+        else await new Promise(r => setTimeout(r, 16));
+      }
+
+      ch.validatedVoiceIndices.add(vIdx);
+      ch.voiceIdx += 1;
+      lastValidatedPc = targetPc;
+      lastValidatedVocalMidi = matchedVocalMidi;
+    }
+
+    // Accord entièrement chanté : validation silencieuse (sans jouer l'accord ni double rendu SVG)
+    ch.status = "ok";
+    ch.validatedNotes = [...ch.notes];
+    progStep += 1;
+  }
+
+  if (progStep >= progTasks.length) {
+    scores.progression.ok += 1;
+    scores.progression.total += 1;
+    isCapturingLoop = false;
+    setListenState("idle", "Prêt");
+    if (holdBar) holdBar.style.width = "100%";
+    renderMainStaff();
+    updateExerciseHeader();
+    syncExerciseButtons();
+
+    // Une fois la progression entièrement chantée correctement, on la fait entendre en entier
+    setTimeout(() => {
+      if (currentView === "progression" && progSubmode === "voice" && progStep >= progTasks.length && !isPlayingAudio) {
+        playExerciseAudio(false, false);
+      }
+    }, 320);
   }
 }
 
@@ -1814,6 +2053,7 @@ async function captureSightSingingExercise(isAuto) {
   const holdBar = document.getElementById("vocalHoldBar");
   const liveNoteEl = document.getElementById("vocalLiveNote");
   const centsEl = document.getElementById("vocalCentsReadout");
+  if (!sightTask.lastHeardByIdx) sightTask.lastHeardByIdx = {};
 
   while (sightTask && sightTask.currentIdx < sightTask.notes.length) {
     if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
@@ -1829,13 +2069,17 @@ async function captureSightSingingExercise(isAuto) {
     const internalHint = sightTask.internalStep > 1
       ? ` <span class="text-xs opacity-80">(écoute interne 1/${sightTask.internalStep} : pensez les notes entre parenthèses)</span>`
       : "";
+    const basePrompt = `${isAuto && idx === 0 ? "Écoute auto — " : ""}Chantez la note <strong>#${idx + 1}</strong>${syllable} (toutes octaves acceptées).${internalHint}`;
 
     setListenState("listen", `Note ${idx + 1}/${sightTask.notes.length}`);
-    setFeedback(`${isAuto && idx === 0 ? "Écoute auto — " : ""}Chantez la note <strong>#${idx + 1}</strong>${syllable} (toutes octaves acceptées).${internalHint}`, "warn");
+    setFeedback(basePrompt, "warn");
     holdBar.style.width = "0%";
     renderMainStaff();
 
     let holdMs = 0, lastT = performance.now(), validatedNote = false;
+    let wrongCandMidi = null, wrongMs = 0, wrongCentsSum = 0, wrongCount = 0;
+    let lastShownMidi = null, lastShownCents = null, lastRenderTs = 0;
+
     while (!validatedNote) {
       if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
       const nowT = performance.now(), dt = nowT - lastT;
@@ -1845,11 +2089,57 @@ async function captureSightSingingExercise(isAuto) {
       if (v) {
         liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
         centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
-        holdMs = (v.pc === targetPc && Math.abs(v.cents) <= tolCents)
-          ? Math.min(260, holdMs + dt)
-          : Math.max(0, holdMs - dt * 0.65);
+        const isMatch = v.pc === targetPc && Math.abs(v.cents) <= tolCents;
+        if (isMatch) {
+          holdMs = Math.min(260, holdMs + dt);
+          wrongCandMidi = null;
+          wrongMs = 0;
+          wrongCentsSum = 0;
+          wrongCount = 0;
+        } else {
+          holdMs = Math.max(0, holdMs - dt * 0.65);
+          if (v.nearestMidi === wrongCandMidi) {
+            wrongMs += dt;
+            wrongCentsSum += v.cents;
+            wrongCount += 1;
+          } else {
+            wrongCandMidi = v.nearestMidi;
+            wrongMs = dt;
+            wrongCentsSum = v.cents;
+            wrongCount = 1;
+          }
+          if (wrongMs >= 95 && wrongCount > 0) {
+            const avgCents = Math.round(wrongCentsSum / wrongCount);
+            sightTask.lastHeardByIdx[idx] = {
+              midi: v.nearestMidi,
+              pc: v.pc,
+              cents: avgCents,
+              freq: v.freq
+            };
+            const centsStr = `${avgCents >= 0 ? "+" : ""}${avgCents} c`;
+            const changed = v.nearestMidi !== lastShownMidi || lastShownCents === null || Math.abs(avgCents - lastShownCents) >= 10;
+            if (changed && (nowT - lastRenderTs >= 160)) {
+              lastShownMidi = v.nearestMidi;
+              lastShownCents = avgCents;
+              lastRenderTs = nowT;
+              renderMainStaff();
+              setFeedback(
+                `${basePrompt} <span class="font-semibold" style="color:#d97706;">· Entendue : ${escapeHtml(midiToName(v.nearestMidi))} (${centsStr})</span>`,
+                "warn"
+              );
+              const lastCapEl = document.getElementById("lastCaptureText");
+              if (lastCapEl) {
+                lastCapEl.textContent = `Note #${idx + 1} non validée — entendue : ${midiToName(v.nearestMidi)} (${centsStr}, ${v.freq.toFixed(1)} Hz)`;
+              }
+            }
+          }
+        }
       } else {
         holdMs = Math.max(0, holdMs - dt * 0.55);
+        wrongCandMidi = null;
+        wrongMs = 0;
+        wrongCentsSum = 0;
+        wrongCount = 0;
       }
       holdBar.style.width = `${Math.round((holdMs / 260) * 100)}%`;
 
@@ -1857,6 +2147,7 @@ async function captureSightSingingExercise(isAuto) {
       else await new Promise(r => setTimeout(r, 32));
     }
 
+    delete sightTask.lastHeardByIdx[idx];
     sightTask.validatedMask[idx] = true;
     sightTask.currentIdx += 1;
     while (sightTask.currentIdx < sightTask.notes.length && sightTask.singMask && !sightTask.singMask[sightTask.currentIdx]) {
@@ -1902,8 +2193,16 @@ async function captureSightSingingRhythmic(isAuto) {
   sightTask.status = "pending";
   syncExerciseButtons();
 
-  sightTask.events.forEach(ev => { ev.evalState = "pending"; });
+  sightTask.events.forEach(ev => {
+    ev.evalState = "pending";
+    ev.heardInfo = null;
+  });
   sightTask.activeEventIdx = -1;
+  const diagBoxStart = document.getElementById("faultExplanations");
+  if (diagBoxStart) {
+    diagBoxStart.innerHTML = "";
+    diagBoxStart.classList.add("hidden");
+  }
   renderMainStaff();
 
   await waitForQuietBarrier(550);
@@ -1942,8 +2241,33 @@ async function captureSightSingingRhythmic(isAuto) {
   );
 
   let lastCountBeat = -1;
-  while (audioCtx.currentTime < pieceStart) {
-    if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+  const countInWallDeadline = performance.now() + Math.ceil(Math.max(0, pieceStart - audioCtx.currentTime) * 1000) + 1500;
+  let lastCountClockVal = audioCtx.currentTime;
+  let lastCountClockMoveTs = performance.now();
+
+  while (audioCtx && audioCtx.currentTime < pieceStart) {
+    const wallNow = performance.now();
+    if (audioCtx.currentTime > lastCountClockVal + 1e-4) {
+      lastCountClockVal = audioCtx.currentTime;
+      lastCountClockMoveTs = wallNow;
+    }
+    const clockStalled = (wallNow - lastCountClockMoveTs) > 650;
+    if (
+      abortCaptureFlag ||
+      isPlaybackLocked ||
+      document.hidden ||
+      audioCtx.state !== "running" ||
+      clockStalled ||
+      wallNow > countInWallDeadline
+    ) {
+      isCapturingLoop = false;
+      setListenState("idle", "Prêt");
+      syncExerciseButtons();
+      if (clockStalled && !abortCaptureFlag) {
+        setFeedback("Le décompte a été interrompu (veille audio). Cliquez sur <strong>Lancer le décompte</strong> pour reprendre.", "warn");
+      }
+      return;
+    }
     const cb = Math.floor((audioCtx.currentTime - countInStart) / beatSec);
     if (cb >= 0 && cb < beatsPerBar && cb !== lastCountBeat) {
       lastCountBeat = cb;
@@ -1959,6 +2283,59 @@ async function captureSightSingingRhythmic(isAuto) {
   const capturedSamples = [];
   let lastRenderedIdx = -1;
   let lastBeatShown = -1;
+
+  // Résume la note réellement entendue (MIDI dominant + déviation moyenne en cents) sur une fenêtre de trames
+  const summarizeHeardWindow = windowSamples => {
+    const frames = windowSamples.length;
+    let voiced = 0;
+    const pcCounts = new Int32Array(12);
+    const midiStats = new Map();
+
+    for (const s of windowSamples) {
+      if (!s.voiced || s.midi === null || s.pc < 0 || s.pc >= 12) continue;
+      voiced += 1;
+      pcCounts[s.pc] += 1;
+      let st = midiStats.get(s.midi);
+      if (!st) {
+        st = { count: 0, centsSum: 0, freqSum: 0, pc: s.pc };
+        midiStats.set(s.midi, st);
+      }
+      st.count += 1;
+      st.centsSum += s.cents;
+      st.freqSum += s.freq;
+    }
+
+    if (voiced === 0) {
+      return { midi: null, pc: -1, cents: null, freq: 0, voiced: 0, frames, dominantCount: 0 };
+    }
+
+    let bestPc = -1, bestPcCount = 0;
+    for (let pc = 0; pc < 12; pc++) {
+      if (pcCounts[pc] > bestPcCount) {
+        bestPcCount = pcCounts[pc];
+        bestPc = pc;
+      }
+    }
+
+    let bestMidi = null, bestMidiSt = null;
+    for (const [m, st] of midiStats.entries()) {
+      if (st.pc !== bestPc) continue;
+      if (!bestMidiSt || st.count > bestMidiSt.count) {
+        bestMidi = m;
+        bestMidiSt = st;
+      }
+    }
+
+    return {
+      midi: bestMidi,
+      pc: bestPc,
+      cents: bestMidiSt ? Math.round(bestMidiSt.centsSum / bestMidiSt.count) : null,
+      freq: bestMidiSt ? (bestMidiSt.freqSum / bestMidiSt.count) : 0,
+      voiced,
+      frames,
+      dominantCount: bestPcCount
+    };
+  };
 
   // Piste 1 : assignation exclusive (1 trame = 1 seule note, sans chevauchement grace avant le début)
   // Une légère marge asymétrique de +20 ms en fin de note est autorisée uniquement si elle n'empiète pas sur une note suivante.
@@ -2002,24 +2379,22 @@ async function captureSightSingingRhythmic(isAuto) {
     }
 
     return evs.map((ev, k) => {
-      if (!ev) return "pending";
+      if (!ev) return { state: "pending", heardInfo: null };
       const items = buckets[k];
 
       if (ev.isRest) {
         const rStart = ev.startPulse + ev.durationPulses * 0.18;
         const rEnd = ev.startPulse + ev.durationPulses * 0.85;
-        let frames = 0, voiced = 0;
+        const restSamples = [];
         for (const { p, s } of items) {
-          if (p >= rStart && p <= rEnd) {
-            frames += 1;
-            if (s.voiced) voiced += 1;
-          }
+          if (p >= rStart && p <= rEnd) restSamples.push(s);
         }
-        const voicedRatio = frames > 0 ? voiced / frames : 0;
-        return voicedRatio <= 0.35 ? "ok" : "rhythm_err";
+        const heardInfo = summarizeHeardWindow(restSamples);
+        const voicedRatio = heardInfo.frames > 0 ? heardInfo.voiced / heardInfo.frames : 0;
+        return { state: voicedRatio <= 0.35 ? "ok" : "rhythm_err", heardInfo };
       }
 
-      if (!ev.isSung) return "ok";
+      if (!ev.isSung) return { state: "ok", heardInfo: null };
 
       const isVeryShort = ev.durationPulses <= 0.35;
       const isShort = ev.durationPulses <= 0.65;
@@ -2027,12 +2402,14 @@ async function captureSightSingingRhythmic(isAuto) {
       const targetPc = ((ev.midi % 12) + 12) % 12;
 
       // Piste 2 : vérifie la dominance (note majoritaire / mode) et la tenue consécutive
+      const evalSamples = [];
       let frames = 0, voiced = 0, pitchOk = 0;
       let curPitchStreak = 0, maxPitchStreak = 0;
       const pcCounts = new Int32Array(12);
 
       for (const { p, s } of items) {
         if (p < winStart) continue;
+        evalSamples.push(s);
         frames += 1;
         if (s.voiced) {
           voiced += 1;
@@ -2049,6 +2426,7 @@ async function captureSightSingingRhythmic(isAuto) {
         }
       }
 
+      const heardInfo = summarizeHeardWindow(evalSamples);
       let maxOtherPcCount = 0;
       for (let pc = 0; pc < 12; pc++) {
         if (pc !== targetPc && pcCounts[pc] > maxOtherPcCount) {
@@ -2059,29 +2437,51 @@ async function captureSightSingingRhythmic(isAuto) {
       const pitchRatio = voiced > 0 ? pitchOk / voiced : 0;
       const isDominant = pitchOk > 0 && pitchOk >= maxOtherPcCount;
 
+      let state;
       if (isVeryShort) {
         const hasVoice = voiced >= 2;
         const pitchGood = maxPitchStreak >= 2 && pitchRatio >= 0.45 && isDominant;
-        if (!hasVoice) return "rhythm_err";
-        return pitchGood ? "ok" : "pitch_warn";
+        state = !hasVoice ? "rhythm_err" : (pitchGood ? "ok" : "pitch_warn");
       } else if (isShort) {
         const hasVoice = voiced >= 2 || (frames > 0 && voiced / frames >= 0.16);
         const pitchGood = maxPitchStreak >= 3 && pitchRatio >= 0.50 && isDominant;
-        if (!hasVoice) return "rhythm_err";
-        return pitchGood ? "ok" : "pitch_warn";
+        state = !hasVoice ? "rhythm_err" : (pitchGood ? "ok" : "pitch_warn");
       } else {
         const voicedRatio = frames > 0 ? voiced / frames : 0;
-        if (voicedRatio < 0.22) return "rhythm_err";
-        return (pitchRatio >= 0.35 && isDominant) ? "ok" : "pitch_warn";
+        state = voicedRatio < 0.22 ? "rhythm_err" : ((pitchRatio >= 0.35 && isDominant) ? "ok" : "pitch_warn");
       }
+
+      return { state, heardInfo };
     });
   };
 
-  while (audioCtx.currentTime < pieceEnd + maxLagSec + 0.12) {
-    if (abortCaptureFlag || isPlaybackLocked) {
+  const captureEndAudioSec = pieceEnd + maxLagSec + 0.12;
+  const captureWallDeadline = performance.now() + Math.ceil(Math.max(0, captureEndAudioSec - audioCtx.currentTime) * 1000) + 2000;
+  let lastCaptureClockVal = audioCtx.currentTime;
+  let lastCaptureClockMoveTs = performance.now();
+
+  while (audioCtx && audioCtx.currentTime < captureEndAudioSec) {
+    const wallNow = performance.now();
+    if (audioCtx.currentTime > lastCaptureClockVal + 1e-4) {
+      lastCaptureClockVal = audioCtx.currentTime;
+      lastCaptureClockMoveTs = wallNow;
+    }
+    const clockStalled = (wallNow - lastCaptureClockMoveTs) > 650;
+    if (
+      abortCaptureFlag ||
+      isPlaybackLocked ||
+      document.hidden ||
+      audioCtx.state !== "running" ||
+      clockStalled ||
+      wallNow > captureWallDeadline
+    ) {
       if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
       isCapturingLoop = false;
+      setListenState("idle", "Prêt");
       syncExerciseButtons();
+      if (clockStalled && !abortCaptureFlag) {
+        setFeedback("L'horloge audio a été interrompue. Cliquez sur <strong>Relancer le décompte</strong> pour reprendre.", "warn");
+      }
       return;
     }
 
@@ -2104,7 +2504,9 @@ async function captureSightSingingRhythmic(isAuto) {
       rawSec,
       voiced: Boolean(v),
       pc: v ? v.pc : -1,
-      cents: v ? v.cents : 999
+      midi: v ? v.nearestMidi : null,
+      cents: v ? v.cents : 999,
+      freq: v ? v.freq : 0
     });
 
     if (v) {
@@ -2141,14 +2543,14 @@ async function captureSightSingingRhythmic(isAuto) {
   // Piste 2 : recalage global automatique de la latence matérielle sur toute la phrase
   let bestLagSec = DEFAULT_LATENCY_SEC;
   let bestLagScore = -Infinity;
-  let bestStates = null;
+  let bestResults = null;
 
   for (let candLag = minLagSec; candLag <= maxLagSec + 1e-6; candLag += 0.015) {
     let score = 0;
-    const states = evaluateEventsForLag(candLag);
+    const results = evaluateEventsForLag(candLag);
     for (let k = 0; k < sightTask.events.length; k++) {
       const ev = sightTask.events[k];
-      const st = states[k];
+      const st = results[k].state;
       if (ev.isRest) {
         if (st === "ok") score += 1.8;
       } else if (ev.isSung) {
@@ -2161,13 +2563,14 @@ async function captureSightSingingRhythmic(isAuto) {
     if (score > bestLagScore) {
       bestLagScore = score;
       bestLagSec = candLag;
-      bestStates = states;
+      bestResults = results;
     }
   }
 
-  if (bestStates) {
+  if (bestResults) {
     for (let k = 0; k < sightTask.events.length; k++) {
-      sightTask.events[k].evalState = bestStates[k];
+      sightTask.events[k].evalState = bestResults[k].state;
+      sightTask.events[k].heardInfo = bestResults[k].heardInfo;
     }
   }
   const lastCapEl = document.getElementById("lastCaptureText");
@@ -2176,6 +2579,41 @@ async function captureSightSingingRhythmic(isAuto) {
     lastCapEl.textContent = `Déchiffrage rythmique · recalage latence : ${lagMs >= 0 ? "+" : ""}${lagMs} ms`;
   }
   sightTask.activeEventIdx = -1;
+
+  // Résumé compact des notes non validées (attendue vs entendue) pour faciliter le diagnostic
+  const diagBox = document.getElementById("faultExplanations");
+  if (diagBox) {
+    let noteCounter = 0;
+    const failedChips = [];
+    sightTask.events.forEach(ev => {
+      if (!ev.isRest) noteCounter += 1;
+      if (ev.evalState !== "pitch_warn" && ev.evalState !== "rhythm_err") return;
+      const hi = ev.heardInfo;
+      const barLabel = `M${(ev.barIndex || 0) + 1}`;
+      const expectedTxt = ev.isRest ? "Silence" : `#${noteCounter} ${midiToName(ev.midi)}`;
+      let heardTxt = "silence";
+      if (hi && hi.midi !== null) {
+        const cStr = typeof hi.cents === "number" ? ` ${hi.cents >= 0 ? "+" : ""}${hi.cents}c` : "";
+        heardTxt = `${midiToName(hi.midi)}${cStr} (${hi.voiced}/${hi.frames})`;
+      } else if (hi) {
+        heardTxt = `silence (0/${hi.frames})`;
+      }
+      const badgeCls = ev.evalState === "rhythm_err"
+        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+        : "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30";
+      failedChips.push(
+        `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-mono ${badgeCls}">${escapeHtml(barLabel)} ${escapeHtml(expectedTxt)} → <strong>${escapeHtml(heardTxt)}</strong></span>`
+      );
+    });
+
+    if (failedChips.length > 0) {
+      diagBox.innerHTML = `<div class="flex flex-wrap gap-1 max-h-20 overflow-y-auto pt-0.5">${failedChips.join("")}</div>`;
+      diagBox.classList.remove("hidden");
+    } else {
+      diagBox.innerHTML = "";
+      diagBox.classList.add("hidden");
+    }
+  }
 
   const sungEvents = sightTask.events.filter(ev => !ev.isRest && ev.isSung);
   const restEvents = sightTask.events.filter(ev => ev.isRest);
@@ -2215,54 +2653,116 @@ async function captureChordArpeggioExercise(isAuto) {
   syncExerciseButtons();
 
   await waitForQuietBarrier(800);
+  if (abortCaptureFlag || isPlaybackLocked) {
+    isCapturingLoop = false;
+    syncExerciseButtons();
+    return;
+  }
+
   const tolCents = Number(document.getElementById("vocalTolRange").value) || 70;
   const holdBar = document.getElementById("vocalHoldBar");
   const liveNoteEl = document.getElementById("vocalLiveNote");
   const centsEl = document.getElementById("vocalCentsReadout");
   const totalNotes = arpTask.singOrder.length;
+  const HOLD_TARGET_MS = 130;
+  const MAX_GLISS_STEP_SEMI = 0.35;
+
+  let lastValidatedPc = null;
+  let lastValidatedVocalMidi = null;
 
   while (arpTask && arpTask.currentIdx < totalNotes) {
     if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
     const idx = arpTask.currentIdx;
     const targetMidi = arpTask.singOrder[idx];
     const targetPc = ((targetMidi % 12) + 12) % 12;
+    const samePcAsPrev = lastValidatedPc !== null && lastValidatedPc === targetPc;
     const posLabel = arpTask.order === "desc"
       ? (idx === 0 ? "la note la plus aiguë" : idx === totalNotes - 1 ? "la basse" : `la note #${idx + 1} (en descendant)`)
       : (idx === 0 ? "la basse" : idx === totalNotes - 1 ? "la note la plus aiguë" : `la note #${idx + 1} (en montant)`);
 
     setListenState("listen", `Note ${idx + 1}/${totalNotes}`);
     setFeedback(`${isAuto && idx === 0 ? "Écoute auto — " : ""}Chantez <strong>${posLabel}</strong> de l'accord (${idx + 1} / ${totalNotes}, toutes octaves acceptées).`, "warn");
-    holdBar.style.width = "0%";
+    if (holdBar) holdBar.style.width = "0%";
+    // Point 6 : un seul rendu SVG par transition (évite le double renderMainStaff() entre deux notes)
     renderMainStaff();
 
+    // Garde-fou de réarticulation uniquement si deux notes consécutives partagent la même classe de hauteur
+    if (samePcAsPrev) {
+      let breakMs = 0;
+      let lastSepT = performance.now();
+      while (true) {
+        if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
+        const nowT = performance.now();
+        const dt = Math.min(48, Math.max(0, nowT - lastSepT));
+        lastSepT = nowT;
+        const v = detectVocalPitch();
+        if (v) {
+          if (liveNoteEl) liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
+          if (centsEl) centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
+          const jumpedOctave = lastValidatedVocalMidi !== null && Math.abs(v.nearestMidi - lastValidatedVocalMidi) >= 7 && v.pc === targetPc;
+          if (jumpedOctave) break;
+          if (v.pc !== targetPc) breakMs += dt;
+          else breakMs = 0;
+        } else {
+          breakMs += dt;
+        }
+        if (breakMs >= 45) break;
+        await new Promise(r => setTimeout(r, 16));
+      }
+    }
+
     let holdMs = 0, lastT = performance.now(), validatedNote = false;
+    let matchedVocalMidi = null;
+    let prevMidiFloat = null;
+    let unvoicedMs = 0;
+
     while (!validatedNote) {
       if (abortCaptureFlag || isPlaybackLocked) { isCapturingLoop = false; syncExerciseButtons(); return; }
-      const nowT = performance.now(), dt = nowT - lastT;
+      const nowT = performance.now();
+      // Borne dt pour éviter qu'une micro-latence d'affichage ne valide une note en une seule trame
+      const dt = Math.min(48, Math.max(0, nowT - lastT));
       lastT = nowT;
 
       const v = detectVocalPitch();
       if (v) {
-        liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
-        centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
-        holdMs = (v.pc === targetPc && Math.abs(v.cents) <= tolCents)
-          ? Math.min(260, holdMs + dt)
-          : Math.max(0, holdMs - dt * 0.65);
-      } else {
-        holdMs = Math.max(0, holdMs - dt * 0.55);
-      }
-      holdBar.style.width = `${Math.round((holdMs / 260) * 100)}%`;
+        unvoicedMs = 0;
+        if (liveNoteEl) liveNoteEl.textContent = `${midiToName(v.nearestMidi)} (${v.freq.toFixed(1)} Hz)`;
+        if (centsEl) centsEl.textContent = `${v.cents >= 0 ? "+" : ""}${Math.round(v.cents)} c`;
 
-      if (holdMs >= 260) validatedNote = true;
-      else await new Promise(r => setTimeout(r, 32));
+        // Point 4 : filtre anti-glissando (exige une hauteur posée entre deux trames consécutives)
+        const isStablePitch = prevMidiFloat !== null && Math.abs(v.midiFloat - prevMidiFloat) <= MAX_GLISS_STEP_SEMI;
+        prevMidiFloat = v.midiFloat;
+
+        if (v.pc === targetPc && Math.abs(v.cents) <= tolCents) {
+          if (isStablePitch) {
+            // Point 3 : validation adaptative (~105 ms si note nette et centrée, ~170 ms si plus flottante)
+            const isClean = Math.abs(v.cents) <= 35 && v.corr >= 0.72;
+            const rate = isClean ? 1.25 : 0.75;
+            holdMs = Math.min(HOLD_TARGET_MS, holdMs + dt * rate);
+            matchedVocalMidi = v.nearestMidi;
+          }
+        } else {
+          // Point 5 : vide franchement la jauge si une autre note stable est chantée, doucement en transition
+          const decayRate = isStablePitch ? 1.4 : 0.45;
+          holdMs = Math.max(0, holdMs - dt * decayRate);
+        }
+      } else {
+        prevMidiFloat = null;
+        unvoicedMs += dt;
+        // Point 5 : décroissance très douce pendant une micro-coupure de consonne (<= 45 ms)
+        const decayRate = unvoicedMs <= 45 ? 0.12 : 0.55;
+        holdMs = Math.max(0, holdMs - dt * decayRate);
+      }
+      if (holdBar) holdBar.style.width = `${Math.round((holdMs / HOLD_TARGET_MS) * 100)}%`;
+
+      if (holdMs >= HOLD_TARGET_MS) validatedNote = true;
+      else await new Promise(r => setTimeout(r, 16));
     }
 
     arpTask.validatedMidis.add(targetMidi);
     arpTask.currentIdx += 1;
-    renderMainStaff();
-    updateExerciseHeader();
-
-    if (arpTask.currentIdx < totalNotes) await new Promise(r => setTimeout(r, 180));
+    lastValidatedPc = targetPc;
+    lastValidatedVocalMidi = matchedVocalMidi;
   }
 
   if (arpTask && arpTask.currentIdx >= totalNotes) {
@@ -2271,7 +2771,7 @@ async function captureChordArpeggioExercise(isAuto) {
     scores.chord_arpeggio.total += 1;
     isCapturingLoop = false;
     setListenState("idle", "Prêt");
-    holdBar.style.width = "100%";
+    if (holdBar) holdBar.style.width = "100%";
     renderMainStaff();
     updateExerciseHeader();
     syncExerciseButtons();

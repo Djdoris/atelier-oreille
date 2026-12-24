@@ -212,7 +212,7 @@ function getFilteredMarchesProgressions() {
 
 function updateRepertoireCountIndicators() {
   const srcEl = document.getElementById("progSourceSelect");
-  const src = srcEl ? srcEl.value : "random";
+  const src = srcEl ? srcEl.value : "custom";
   const matchEl = document.getElementById("progCustomMatchCount");
   if (!matchEl) return;
   if (src === "marches") {
@@ -240,20 +240,10 @@ function syncProgSourceUI(source) {
   updateRepertoireCountIndicators();
 }
 
-/* =========================================================================
-   CONSTRUCTION DES GRILLES DE PARAMÈTRES (QUALITÉS, INTERVALLES, RYTHMES)
-   ========================================================================= */
-function buildQualityGrid(containerId, cbClass, defaultIds = null) {
-  const box = document.getElementById(containerId);
-  if (!box || typeof CHORD_QUALITIES === "undefined") return;
-  box.innerHTML = "";
-  CHORD_QUALITIES.forEach(q => {
-    const checked = defaultIds ? defaultIds.includes(q.id) : true;
-    const lbl = document.createElement("label");
-    lbl.className = "theme-card-alt rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-2 cursor-pointer";
-    lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(q.id)}" ${checked ? "checked" : ""} class="${cbClass}" /><span class="truncate">${escapeHtml(q.name)}</span>`;
-    box.appendChild(lbl);
-  });
+function syncProgSubmodeUI(submode) {
+  progSubmode = submode === "voice" ? "voice" : "piano";
+  const voiceBox = document.getElementById("progVoiceOptions");
+  if (voiceBox) voiceBox.classList.toggle("hidden", progSubmode !== "voice");
 }
 
 function buildStepGrid(containerId, cbClass) {
@@ -330,10 +320,27 @@ function populateSightRangeSelects() {
   fillRange(maxSel);
 }
 
+function renderQualityGridSafe(containerId, cbClass, defaultIds) {
+  if (typeof buildQualityGrid === "function") {
+    buildQualityGrid(containerId, cbClass, defaultIds);
+    return;
+  }
+  const box = document.getElementById(containerId);
+  if (!box || typeof CHORD_QUALITIES === "undefined") return;
+  const defSet = new Set(defaultIds || []);
+  box.innerHTML = "";
+  CHORD_QUALITIES.forEach(q => {
+    const lbl = document.createElement("label");
+    lbl.className = "theme-card-alt rounded-xl px-2.5 py-1.5 text-xs font-medium flex items-center gap-2 cursor-pointer";
+    lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(q.id)}" ${defSet.has(q.id) ? "checked" : ""} class="${cbClass}" /><span class="truncate">${escapeHtml(q.name)}</span>`;
+    box.appendChild(lbl);
+  });
+}
+
 function buildCheckboxGrids() {
-  buildQualityGrid("singleQualityGrid", "single-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
-  buildQualityGrid("progQualityGrid", "prog-qual-cb", ["maj", "min", "dim", "dom7", "maj7", "min7", "hdim7"]);
-  buildQualityGrid("arpQualityGrid", "arp-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
+  renderQualityGridSafe("singleQualityGrid", "single-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
+  renderQualityGridSafe("progQualityGrid", "prog-qual-cb", ["maj", "min", "dim", "dom7", "maj7", "min7", "hdim7"]);
+  renderQualityGridSafe("arpQualityGrid", "arp-qual-cb", ["maj", "min", "dim", "aug", "dom7", "maj7", "min7", "hdim7", "dim7"]);
   buildStepGrid("melodyStepGrid", "mel-step-cb");
   buildStepGrid("sightStepGrid", "sight-step-cb");
   buildIntervalGrid();
@@ -512,7 +519,9 @@ function captureExerciseSettingsSnapshot(mode) {
     snap.singleQuals = checkedVals("single-qual-cb");
     snap.singleAutoNext = chk("singleAutoNextToggle");
   } else if (mode === "progression") {
-    snap.progSource = val("progSourceSelect") || "random";
+    snap.progSubmode = val("progSubmodeSelect") || "piano";
+    snap.progVoiceOrder = val("progVoiceOrderSelect") || "asc";
+    snap.progSource = val("progSourceSelect") || "custom";
     snap.progLength = val("progLengthSelect") || "4";
     snap.progInvs = checkedVals("prog-inv-cb");
     snap.progQuals = checkedVals("prog-qual-cb");
@@ -586,6 +595,11 @@ function applyExerciseSettingsSnapshot(snap) {
   if (snap.singleQuals) setChecks("single-qual-cb", snap.singleQuals);
   setChk("singleAutoNextToggle", snap.singleAutoNext);
 
+  if (snap.progSubmode) {
+    setVal("progSubmodeSelect", snap.progSubmode);
+    syncProgSubmodeUI(snap.progSubmode);
+  }
+  setVal("progVoiceOrderSelect", snap.progVoiceOrder);
   if (snap.progSource) {
     setVal("progSourceSelect", snap.progSource);
     syncProgSourceUI(snap.progSource);
@@ -681,7 +695,9 @@ function collectAllPrefsObject() {
     thresh: Number(document.getElementById("threshRange")?.value) || 0.03,
     autoListen: Boolean(document.getElementById("autoListenToggle")?.checked),
     keySelect: document.getElementById("keySelect")?.value || "random",
-    progSource: document.getElementById("progSourceSelect")?.value || "random",
+    progSubmode,
+    progVoiceOrder: document.getElementById("progVoiceOrderSelect")?.value || "asc",
+    progSource: document.getElementById("progSourceSelect")?.value || "custom",
     selectedRepertoireIds: Array.from(selectedRepertoireIds),
     selectedMarcheIds: Array.from(selectedMarcheIds),
     intervalSubmode,
@@ -754,9 +770,15 @@ function applyAllPrefsObject(p) {
     const restoredM = p.selectedMarcheIds.filter(id => validMarches.has(id));
     if (restoredM.length > 0) selectedMarcheIds = new Set(restoredM);
   }
-  if (p.progSource) {
-    setVal("progSourceSelect", p.progSource);
-    syncProgSourceUI(p.progSource);
+  const resolvedProgSource = p.progSource || "custom";
+  setVal("progSourceSelect", resolvedProgSource);
+  syncProgSourceUI(resolvedProgSource);
+  if (p.progSubmode === "voice" || p.progSubmode === "piano") {
+    setVal("progSubmodeSelect", p.progSubmode);
+    syncProgSubmodeUI(p.progSubmode);
+  }
+  if (p.progVoiceOrder) {
+    setVal("progVoiceOrderSelect", p.progVoiceOrder);
   }
 
   if (Array.isArray(p.programs)) {
@@ -804,6 +826,7 @@ function loadPrefs() {
     } catch (_) {}
   }
   applyAppearance({ theme: "ivory", accent: "gold", font: "sans", staff: "normal" });
+  syncProgSourceUI(document.getElementById("progSourceSelect")?.value || "custom");
   updateAudioSlidersUI();
 }
 
@@ -1142,11 +1165,12 @@ function summarizeStepSettings(step) {
   if (s.keySelect && s.keySelect !== "random") {
     const k = typeof ALL_KEYS !== "undefined" ? ALL_KEYS.find(x => x.id === s.keySelect) : null;
     parts.push(s.keySelect === "atonal" ? "Atonal" : (k ? k.label : s.keySelect));
-  } else {
-    parts.push("Ton aléatoire");
   }
-  if (step.mode === "progression" && s.progSource) {
-    parts.push(s.progSource === "marches" ? "Marches" : s.progSource === "custom" ? "Répertoire" : `${s.progLength || 4} acc.`);
+  if (step.mode === "progression") {
+    if (s.progSubmode === "voice") parts.push("Voix");
+    if (s.progSource) {
+      parts.push(s.progSource === "marches" ? "Marches" : s.progSource === "custom" ? "Répertoire" : `${s.progLength || 4} acc.`);
+    }
   } else if (step.mode === "interval" && s.intervalSubmode) {
     parts.push(s.intervalSubmode === "voice" ? "Voix" : "Piano");
   } else if (step.mode === "sight_singing") {
@@ -1912,10 +1936,12 @@ function updateExerciseHeader() {
 function syncExerciseButtons() {
   const isFaults = currentView === "faults";
   const isRhythmicSight = currentView === "sight_singing" && sightTask && sightTask.rhythmMode === "imposed";
+  const isVoiceProg = currentView === "progression" && progSubmode === "voice";
   const isVocalMode =
     currentView === "sight_singing" ||
     currentView === "chord_arpeggio" ||
-    (currentView === "interval" && intervalSubmode === "voice");
+    (currentView === "interval" && intervalSubmode === "voice") ||
+    isVoiceProg;
 
   const vocalBox = document.getElementById("vocalLiveBox");
   const beatBar = document.getElementById("sightBeatBar");
@@ -1939,7 +1965,13 @@ function syncExerciseButtons() {
   const busy = isPlayingAudio || isCalibrating;
   if (btnReplay) {
     btnReplay.disabled = busy;
-    btnReplay.textContent = isRhythmicSight ? "♪ Note de départ" : "↻ Réécouter";
+    if (isRhythmicSight) {
+      btnReplay.textContent = "♪ Note de départ";
+    } else if (isVoiceProg) {
+      btnReplay.textContent = progStep >= progTasks.length ? "↻ Écouter la progression" : "♪ Note de départ";
+    } else {
+      btnReplay.textContent = "↻ Réécouter";
+    }
   }
   if (btnNew) btnNew.disabled = busy;
   if (btnCapture) {
@@ -2043,12 +2075,18 @@ function skipCurrentExercise() {
     ch.status = "err";
     ch.validatedNotes = [...ch.notes];
     ch.lastAttempt = null;
+    if (Array.isArray(ch.singOrder)) ch.voiceIdx = ch.singOrder.length;
     progStep += 1;
     if (progStep >= progTasks.length) {
       scores.progression.total += 1;
-      setFeedback(`Progression révélée (${escapeHtml(progMetaLabel)}).`, "info");
+      setFeedback(
+        progSubmode === "voice"
+          ? `Progression passée (${escapeHtml(progMetaLabel)}). Vous pouvez maintenant cliquer sur <strong>↻ Écouter la progression</strong>.`
+          : `Progression révélée (${escapeHtml(progMetaLabel)}).`,
+        "info"
+      );
     } else {
-      setFeedback(`Accord #${progStep} révélé : <strong>${escapeHtml(ch.chordName)}</strong> (${escapeHtml(ch.inversionName)}). Passez à l'accord #${progStep + 1}.`, "info");
+      setFeedback(`Accord #${progStep} passé : <strong>${escapeHtml(ch.chordName)}</strong> (${escapeHtml(ch.inversionName)}). Passez à l'accord #${progStep + 1}.`, "info");
     }
   } else if (currentView === "melody" && melodyTask && melodyTask.status === "pending") {
     melodyTask.validatedMask = melodyTask.validatedMask.map(() => true);
@@ -2216,6 +2254,7 @@ function wireEvents() {
     }
 
     intervalSubmode = document.getElementById("intervalSubmodeSelect")?.value === "voice" ? "voice" : "piano";
+    progSubmode = document.getElementById("progSubmodeSelect")?.value === "voice" ? "voice" : "piano";
     sightWithLyrics = Boolean(document.getElementById("sightWithLyricsToggle")?.checked);
     savePrefs();
     closeExerciseDrawer(false);
@@ -2223,6 +2262,11 @@ function wireEvents() {
   });
 
   // Contrôles dynamiques du tiroir Paramètres
+  document.getElementById("progSubmodeSelect")?.addEventListener("change", e => {
+    syncProgSubmodeUI(e.target.value);
+    savePrefs();
+  });
+  document.getElementById("progVoiceOrderSelect")?.addEventListener("change", savePrefs);
   document.getElementById("progSourceSelect")?.addEventListener("change", e => {
     syncProgSourceUI(e.target.value);
     savePrefs();
@@ -2292,6 +2336,7 @@ function wireEvents() {
   });
   document.getElementById("autoListenToggle")?.addEventListener("change", savePrefs);
   document.getElementById("calibrateSilenceBtn")?.addEventListener("click", calibrateSilence);
+  document.getElementById("resetAudioMicBtn")?.addEventListener("click", resetAudioAndMicrophone);
 
   // Catalogue visuel sur portée
   document.getElementById("closeRepModalBtn")?.addEventListener("click", closeRepertoireModal);
@@ -2466,11 +2511,37 @@ function wireEvents() {
     }, 120);
   });
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && currentView !== "home") {
+  const handlePageBackground = () => {
+    clearAllTimers();
+    playbackSessionToken += 1;
+    abortCaptureFlag = true;
+    isPlayingAudio = false;
+    isPlaybackLocked = false;
+    isCapturingLoop = false;
+    isCalibrating = false;
+    if (typeof updateMainStaffLiveCursor === "function") updateMainStaffLiveCursor(-1);
+    if (currentView !== "home") {
+      setListenState("idle", "En veille");
+      syncExerciseButtons();
+    }
+  };
+
+  const handlePageForeground = () => {
+    if (currentView !== "home") {
       acquireScreenWakeLock();
     }
+    if (typeof recoverAudioAndMicOnResume === "function") {
+      recoverAudioAndMicOnResume();
+    }
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") handlePageBackground();
+    else if (document.visibilityState === "visible") handlePageForeground();
   });
+
+  window.addEventListener("pagehide", handlePageBackground);
+  window.addEventListener("pageshow", handlePageForeground);
 }
 
 /* =========================================================================
